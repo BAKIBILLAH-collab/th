@@ -12,12 +12,14 @@ import torch
 
 from env import GridWorld, TRAIN_SEEDS
 from agent import Agent, Config, PRESETS
+from context_analysis import detection_metrics
 
 LAYOUT_NAMES = {1000: "A", 1001: "B"}
 
 
 def run_episode(agent, env, fixed_z=None, start=None, n_steps=None):
     c, rng = agent.cfg, agent.rng
+    agent.reset_context()
     obs = env.reset(start); visited = {tuple(env.pos)}; z = 0; success = False
     steps = 0
     for t in range(n_steps if n_steps is not None else env.max_steps):
@@ -28,7 +30,10 @@ def run_episode(agent, env, fixed_z=None, start=None, n_steps=None):
             z = agent.select_skill_eval(obs)
         elif t == 0:
             z = int(rng.randint(agent.K)) if c.use_diayn else 0
-        obs, r, done, info = env.step(agent.act_eval(obs, z))
+        action = agent.act_eval(obs, z)
+        next_obs, r, done, info = env.step(action)
+        agent.observe_context_transition(obs, action)
+        obs = next_obs
         visited.add(tuple(env.pos))
         if done:
             success = info["success"]; break
@@ -43,9 +48,13 @@ def skill_table(agent, env, n_starts=40):
     disp = np.zeros((agent.K, n_starts, 2))
     for z in range(agent.K):
         for i, s in enumerate(starts):
+            agent.reset_context()
             env.reset(s); obs = env._obs()
             for _ in range(c.option_len):
-                obs, _, done, _ = env.step(agent.act_eval(obs, z))
+                action = agent.act_eval(obs, z)
+                next_obs, _, done, _ = env.step(action)
+                agent.observe_context_transition(obs, action)
+                obs = next_obs
                 if done: break
             disp[z, i] = env.pos - np.array(s)
     return disp
@@ -74,11 +83,14 @@ def skill_metrics(disp):
 def evaluate(agent, seed, n_eps=20, with_hist=False):
     agent_rng_state = agent.rng.get_state()
     torch_rng_state = torch.get_rng_state()
+    context_history = list(agent.context_history)
     try:
         return _evaluate(agent, seed, n_eps, with_hist)
     finally:
         agent.rng.set_state(agent_rng_state)
         torch.set_rng_state(torch_rng_state)
+        agent.context_history.clear()
+        agent.context_history.extend(context_history)
 
 
 def _evaluate(agent, seed, n_eps=20, with_hist=False):
@@ -117,10 +129,13 @@ def train(variant, seed, steps, shift, out_dir, eval_every, overrides=None):
     path = os.path.join(out_dir, variant, f"seed{seed}"); os.makedirs(path, exist_ok=True)
     json.dump(asdict(cfg), open(os.path.join(path, "config.json"), "w"), indent=1)
     tr_rows, ev_rows, shifted, t0 = [], [], False, time.time()
+    switch_step = None
     next_eval = 0
     while agent.total_steps < steps:
         if not shifted and agent.total_steps >= shift:
-            env.set_layout(train_seeds[1]); agent.on_env_change(); shifted = True; agent.obs = None
+            env.set_layout(train_seeds[1]); shifted = True
+            switch_step = agent.total_steps
+            agent.obs = None
         if agent.total_steps >= next_eval:
             m, _ = evaluate(agent, seed)
             m.update(step=agent.total_steps, phase=int(shifted), wall=time.time() - t0)
@@ -129,7 +144,8 @@ def train(variant, seed, steps, shift, out_dir, eval_every, overrides=None):
                   f"miA={m['mi_A']:.2f} beta={agent.beta:.3f} ({m['wall']:.0f}s)", flush=True)
         B, H, st = agent.collect(env)
         st = agent.update(B, H, st)
-        st.pop("scen_p", None)
+        stable_steps = switch_step if switch_step is not None else agent.total_steps
+        st.update(detection_metrics(agent.detector.fire_steps, switch_step, stable_steps))
         st.update(step=agent.total_steps, phase=int(shifted), wall=time.time() - t0)
         tr_rows.append(st)
     m, hist = evaluate(agent, seed, with_hist=True)

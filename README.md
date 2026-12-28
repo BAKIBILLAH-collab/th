@@ -4,7 +4,7 @@ Architecture -> file map
 | Box in your design | Where |
 |---|---|
 | State encoder (MLP) | `models.StateEncoder` |
-| Scenario classifier (+SHAP) | `models.ScenarioClassifier`, `explain_shap.py` |
+| Optional scenario analysis (+SHAP) | `models.ScenarioClassifier`, `explain_shap.py` |
 | PPO (skill-conditioned actor-critic) | `models.ActorCritic`, `Agent._update_low` |
 | ICM + episodic count novelty | `models.ICM`, `GridWorld.step`, `Agent.update` |
 | Adaptive curiosity controller (REINFORCE on learning-progress meta-reward) | `models.CuriosityController`, `Agent._coordinate` |
@@ -33,8 +33,22 @@ The environment now generates seeded layouts with random obstacles and a reachab
 The observation has 52 values: normalized position, a local 5x5 obstacle patch, and a local 5x5
 episode-visit patch; it contains no goal or layout-context field. TRAIN seeds are 0-199, VALIDATION
 seeds are 1000-1049, and TEST seeds are 5000-5099. Development and calibration do not use TEST.
-The existing `train.py` harness still invokes its legacy environment-change hook at `--shift`; Stage 3
-is responsible for removing that privileged signal.
+
+Every variant, including `ppo` and `ppo_icm`, receives the same 32-dimensional context input for a
+fair comparison. `EnvContextEncoder` processes the previous 16 observation/action pairs. It is
+optimized only by self-supervised next-observation prediction; policy, high-level, and controller
+inputs use detached context snapshots, so their losses cannot train the context encoder. The agent
+does not receive layout IDs or the scheduled layout switch. `ChangeDetector` uses a running ICM-error
+z-score and recent-return drop, requires persistent anomalies, and applies a 100-step cooldown. A
+detected change triggers the configured EWC consolidation or replay snapshot and raises the
+controller's internal change feature; EWC is capped at four terms.
+
+Run `python probe_context.py --run runs/ppo/seed0` (and the equivalent path for other variants) to
+measure validation-layout identity decodability. The linear probe holds out one episode per layout,
+balances layout samples before fitting and scoring, and reports both the number of distinct layouts
+and the corresponding uniform chance level. `train.py` logs detector delay and stable-period false
+positive rate. The optional scenario classifier is fitted separately for SHAP analysis and has no
+path into RL optimization.
 
 ## Metrics (analysis/summary.md, metrics.png)
 - pre_AUC_succA: learning speed on A; final_succ_A / final_succ_B
@@ -55,7 +69,7 @@ is responsible for removing that privileged signal.
 - The controller gets few updates (~400 per run); its benefit must be shown empirically.
   If full == hier, that is a valid negative result.
 - Skill-MI uses 40 start cells/skill (plug-in estimate is biased upward, but equally for all variants).
-- Env-change indicator is given to the agent (triggers EWC/replay), a simplification; a detector could replace it.
+- The detector is heuristic and has not yet been validated on a multi-seed stream experiment; its synthetic unit test is not evidence of reliable real-world change detection.
 - LCORPP needs ASP reasoning + POMDP planning and does not plug into a neural RL agent; omitted.
 - Tune: beta_max, diayn_coef, ewc_lambda in agent.Config.
 

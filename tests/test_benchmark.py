@@ -66,15 +66,17 @@ class ProceduralBenchmarkTests(unittest.TestCase):
         actions = agent.T([0, 1], torch.long)
         skills = agent.T([0, 0], torch.long)
         one_hot = torch.nn.functional.one_hot(skills, agent.K).float()
+        contexts = torch.zeros((2, cfg.context_dim))
         with torch.no_grad():
-            logits, _ = agent.ac(agent.enc(obs), one_hot)
+            policy_state = torch.cat([agent.enc(obs), contexts], -1)
+            logits, _ = agent.ac(policy_state, one_hot)
             old_logp = Categorical(logits=logits).log_prob(actions)
         classifier_before = [parameter.detach().clone() for parameter in agent.clf.parameters()]
 
         agent._update_low(
-            obs, obs, actions, skills, one_hot, old_logp,
+            obs, obs, contexts, actions, skills, one_hot, old_logp,
             agent.T([-1.0, 1.0]), agent.T([0.0, 0.0]),
-            agent.T([0, 0], torch.long), torch.zeros((2, 4)),
+            torch.zeros((2, 4)),
         )
 
         for before, after in zip(classifier_before, agent.clf.parameters()):

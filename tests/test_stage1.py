@@ -39,17 +39,19 @@ class Stage1Tests(unittest.TestCase):
         actions = agent.T([0, 1], torch.long)
         skills = agent.T([0, 1], torch.long)
         skill_one_hot = torch.nn.functional.one_hot(skills, agent.K).float()
+        contexts = torch.zeros((2, agent.cfg.context_dim))
         with torch.no_grad():
-            logits, _ = agent.ac(agent.enc(obs), skill_one_hot)
+            policy_state = torch.cat([agent.enc(obs), contexts], -1)
+            logits, _ = agent.ac(policy_state, skill_one_hot)
             old_logp = Categorical(logits=logits).log_prob(actions)
-            high_states = agent.enc(obs).detach()
+            high_states = torch.cat([agent.enc(obs), contexts], -1).detach()
             high_logits, high_values = agent.high(high_states)
             high_logp = Categorical(logits=high_logits).log_prob(skills)
 
         agent._update_low(
-            obs, nobs, actions, skills, skill_one_hot, old_logp,
+            obs, nobs, contexts, actions, skills, skill_one_hot, old_logp,
             agent.T([-1.0, 1.0]), agent.T([0.0, 0.0]),
-            agent.T([0, 0], torch.long), torch.zeros((2, 4)),
+            torch.zeros((2, 4)),
         )
         high_rollout = {
             "obs": list(obs.numpy()),
@@ -139,10 +141,13 @@ class Stage1Tests(unittest.TestCase):
             "r": [0.0, 0.0, 0.0],
             "done": [0.0, 0.0, 0.0],
             "low_done": [0.0, 0.0, 0.0],
-            "scen": [0, 0, 0],
             "spos": [np.zeros(2), np.zeros(2), np.zeros(2)],
             "opt": [0, 0, 0],
             "count_novelty": count_bonus,
+            "ctx": np.zeros((3, agent.cfg.context_dim), dtype=np.float32),
+            "ctx_pairs": np.zeros(
+                (3, 16, env.obs_dim + env.N_ACTIONS), dtype=np.float32
+            ),
         }
         captured = []
         captured_rewards = []
@@ -155,7 +160,10 @@ class Stage1Tests(unittest.TestCase):
             return reward
 
         agent._compose_low_reward = capture_intrinsic
-        agent.update(batch, {"obs": []}, {"succ": 0.0, "ret": 0.0, "n_eps": 0, "new_cells": 0.0})
+        agent.update(
+            batch, {"obs": [], "h": []},
+            {"succ": 0.0, "ret": 0.0, "n_eps": 0, "new_cells": 0.0},
+        )
 
         expected = agent.cfg.count_novelty_coef * count_bonus / (count_bonus.std() + 1e-6)
         np.testing.assert_allclose(captured[0], expected, rtol=1e-6)

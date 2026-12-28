@@ -9,6 +9,24 @@ from env import GridWorld
 from agent import Agent, Config
 from models import ScenarioNet
 
+
+def fit_analysis_classifier(agent, observations, labels, epochs=100):
+    labels = torch.as_tensor(labels, dtype=torch.long)
+    optimizer = torch.optim.Adam(agent.clf.parameters(), lr=1e-3)
+    for _ in range(epochs):
+        order = torch.randperm(len(observations))
+        for start in range(0, len(order), 128):
+            indices = order[start:start + 128]
+            with torch.no_grad():
+                h = agent.enc(observations[indices])
+            loss = torch.nn.functional.cross_entropy(
+                agent.clf(h), labels[indices]
+            )
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+
 def main(run, out):
     cfg = Config(**json.load(open(os.path.join(run, "config.json"))))
     env = GridWorld(); agent = Agent(cfg, env.obs_dim)
@@ -18,12 +36,18 @@ def main(run, out):
     for lid in (1000, 1001):
         e = GridWorld(seed=lid, split="validation")
         for _ in range(15):
+            agent.reset_context()
             o = e.reset(); z = 0
-            for t in range(100):
+            for t in range(e.max_steps):
                 if cfg.use_hier and t % cfg.option_len == 0: z = agent.select_skill_eval(o)
-                o, _, d, info = e.step(agent.act_eval(o, z)); X.append(o); y.append(info["scenario"])
+                action = agent.act_eval(o, z)
+                next_obs, _, d, info = e.step(action)
+                agent.observe_context_transition(o, action)
+                o = next_obs
+                X.append(o); y.append(info["scenario"])
                 if d: break
     X = torch.tensor(np.array(X)); y = np.array(y)
+    fit_analysis_classifier(agent, X, y)
     acc = (net(X).argmax(-1).numpy() == y).mean(); print(f"scenario classifier accuracy on rollouts: {acc:.3f}")
     try:
         import shap

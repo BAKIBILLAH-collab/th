@@ -2,6 +2,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from collections import deque
 
 
 class StateEncoder(nn.Module):
@@ -12,6 +13,82 @@ class StateEncoder(nn.Module):
 
     def forward(self, x):
         return self.net(x)
+
+
+class EnvContextEncoder(nn.Module):
+    """Infer environment context from recent observation/action pairs."""
+    def __init__(self, obs_dim, n_actions, context_dim=32):
+        super().__init__()
+        self.context_dim = context_dim
+        self.gru = nn.GRU(obs_dim + n_actions, context_dim, batch_first=True)
+        self.next_obs = nn.Sequential(
+            nn.Linear(context_dim, 128),
+            nn.ReLU(),
+            nn.Linear(128, obs_dim),
+        )
+
+    def forward(self, pairs):
+        if pairs.ndim == 2:
+            pairs = pairs.unsqueeze(0)
+        if pairs.shape[1] == 0:
+            return pairs.new_zeros((pairs.shape[0], self.context_dim))
+        _, hidden = self.gru(pairs)
+        return hidden[-1]
+
+    def predict_next(self, context):
+        return self.next_obs(context)
+
+
+class ChangeDetector:
+    """Detect persistent prediction-error anomalies, accelerated by return drops."""
+    def __init__(self, min_history=20, z_threshold=3.0, return_drop=0.2,
+                 cooldown=100, persistent_steps=3):
+        self.errors = deque(maxlen=100)
+        self.returns = deque(maxlen=100)
+        self.min_history = min_history
+        self.z_threshold = z_threshold
+        self.return_drop = return_drop
+        self.cooldown = cooldown
+        self.persistent_steps = persistent_steps
+        self.high_error_count = 0
+        self.steps = 0
+        self.last_fire_step = None
+        self.fire_steps = []
+        self.last_z = 0.0
+
+    def update(self, prediction_error, recent_return=None):
+        self.steps += 1
+        if len(self.errors) >= self.min_history:
+            mean = sum(self.errors) / len(self.errors)
+            variance = sum((value - mean) ** 2 for value in self.errors) / len(self.errors)
+            self.last_z = (prediction_error - mean) / max(variance ** 0.5, 1e-6)
+        else:
+            self.last_z = 0.0
+
+        high_error = self.last_z >= self.z_threshold
+        self.high_error_count = self.high_error_count + 1 if high_error else 0
+        return_dropped = False
+        if recent_return is not None and self.returns:
+            baseline_return = sum(self.returns) / len(self.returns)
+            return_dropped = baseline_return - recent_return >= self.return_drop
+        cooldown_elapsed = (
+            self.last_fire_step is None
+            or self.steps - self.last_fire_step >= self.cooldown
+        )
+        fired = (
+            cooldown_elapsed
+            and high_error
+            and (return_dropped or self.high_error_count >= self.persistent_steps)
+        )
+        if fired:
+            self.last_fire_step = self.steps
+            self.fire_steps.append(self.steps)
+            self.high_error_count = 0
+
+        self.errors.append(float(prediction_error))
+        if recent_return is not None:
+            self.returns.append(float(recent_return))
+        return fired
 
 
 class ScenarioClassifier(nn.Module):
@@ -36,9 +113,9 @@ class ScenarioNet(nn.Module):
 
 class ActorCritic(nn.Module):
     """3A. PPO actor-critic, conditioned on skill z (one-hot)."""
-    def __init__(self, h_dim, n_skills, n_actions):
+    def __init__(self, h_dim, n_skills, n_actions, context_dim=32):
         super().__init__()
-        self.trunk = nn.Sequential(nn.Linear(h_dim + n_skills, 128), nn.Tanh(), nn.Linear(128, 128), nn.Tanh())
+        self.trunk = nn.Sequential(nn.Linear(h_dim + context_dim + n_skills, 128), nn.Tanh(), nn.Linear(128, 128), nn.Tanh())
         self.pi, self.v = nn.Linear(128, n_actions), nn.Linear(128, 1)
 
     def forward(self, h, z_oh):
@@ -48,9 +125,9 @@ class ActorCritic(nn.Module):
 
 class HighLevel(nn.Module):
     """6A. Options framework: high-level PPO policy that picks a skill every `option_len` steps."""
-    def __init__(self, h_dim, n_skills):
+    def __init__(self, h_dim, n_skills, context_dim=32):
         super().__init__()
-        self.trunk = nn.Sequential(nn.Linear(h_dim, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh())
+        self.trunk = nn.Sequential(nn.Linear(h_dim + context_dim, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh())
         self.pi, self.v = nn.Linear(64, n_skills), nn.Linear(64, 1)
 
     def forward(self, h):
