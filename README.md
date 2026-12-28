@@ -34,14 +34,20 @@ The observation has 52 values: normalized position, a local 5x5 obstacle patch, 
 episode-visit patch; it contains no goal or layout-context field. TRAIN seeds are 0-199, VALIDATION
 seeds are 1000-1049, and TEST seeds are 5000-5099. Development and calibration do not use TEST.
 
-Every variant, including `ppo` and `ppo_icm`, receives the same 32-dimensional context input for a
-fair comparison. `EnvContextEncoder` processes the previous 16 observation/action pairs. It is
+`ppo` is the strict plain baseline: raw 52-D observations and no context encoder. Context-enabled
+variants (including `ppo_icm`) default to a 32-dimensional context input; use
+`Config.from_preset("ppo", context_dim=32)` or the `context_ppo` Stage 3.5 diagnostic to compare
+against plain PPO. `EnvContextEncoder` processes the previous 16 observation/action pairs. It is
 optimized only by self-supervised next-observation prediction; policy, high-level, and controller
 inputs use detached context snapshots, so their losses cannot train the context encoder. The agent
 does not receive layout IDs or the scheduled layout switch. `ChangeDetector` uses a running ICM-error
 z-score and recent-return drop, requires persistent anomalies, and applies a 100-step cooldown. A
 detected change triggers the configured EWC consolidation or replay snapshot and raises the
 controller's internal change feature; EWC is capped at four terms.
+
+`train.py` reports adaptation on the currently trained layout and retention on earlier TRAIN layouts;
+it reports aggregate held-out VALIDATION performance in separate fields. Evaluation state and random
+number streams are restored after each evaluation.
 
 Run `python probe_context.py --run runs/ppo/seed0` (and the equivalent path for other variants) to
 measure validation-layout identity decodability. The linear probe holds out one episode per layout,

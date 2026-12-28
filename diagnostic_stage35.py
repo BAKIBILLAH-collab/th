@@ -200,6 +200,45 @@ class RecurrentPPO:
         return float(np.mean(batch["entropies"]))
 
 
+def _layout_cadence_stream(base_env, seeds, cadence):
+    if cadence not in {"rollout", "episode"}:
+        raise ValueError(f"Unknown layout cadence: {cadence!r}")
+    seeds = tuple(seeds)
+    if not seeds:
+        raise ValueError("At least one TRAIN layout seed is required")
+    state = {
+        "index": 0,
+        "has_reset": False,
+        "used_layouts": [],
+    }
+
+    def advance():
+        state["index"] = (state["index"] + 1) % len(seeds)
+        base_env.set_layout(seeds[state["index"]])
+
+    class EnvironmentView:
+        def reset(self):
+            if cadence == "episode" and state["has_reset"]:
+                advance()
+            state["has_reset"] = True
+            return base_env.reset()
+
+        def step(self, action):
+            current_seed = seeds[state["index"]]
+            if not state["used_layouts"] or state["used_layouts"][-1] != current_seed:
+                state["used_layouts"].append(current_seed)
+            return base_env.step(action)
+
+    def begin_rollout():
+        state["used_layouts"] = []
+        if cadence == "rollout" and state["has_reset"]:
+            advance()
+            return base_env.reset()
+        return None
+
+    return EnvironmentView(), state, begin_rollout
+
+
 def _evaluation_metrics(method_agent, method, episodes=VALIDATION_EPISODES):
     torch_state = torch.get_rng_state().clone()
     numpy_state = np.random.get_state()
@@ -818,15 +857,211 @@ def run_timing(out_dir, timing_steps=5000, budget=BUDGET):
     )
 
 
+def run_layout_cadence(out_dir, budget=BUDGET, seeds=PILOT_SEEDS):
+    if budget <= 0:
+        raise ValueError("budget must be positive")
+    os.makedirs(out_dir, exist_ok=True)
+    output_names = ("rollouts.csv", "per_seed.csv", "summary.csv", "REPORT.md")
+    if any(os.path.exists(os.path.join(out_dir, name)) for name in output_names):
+        raise FileExistsError(f"Layout-cadence outputs already exist in {out_dir}")
+
+    rollout_rows, per_seed_rows = [], []
+    for cadence in ("rollout", "episode"):
+        for seed in seeds:
+            _set_seed(seed)
+            layout_order = np.random.RandomState(seed + 3701).permutation(TRAIN_SEEDS)
+            base_env = GridWorld(seed=int(layout_order[0]), split="train")
+            env, stream_state, begin_rollout = _layout_cadence_stream(
+                base_env, layout_order, cadence
+            )
+            agent = _make_agent("plain_ppo", seed, base_env)
+            aggregate_successes = 0
+            aggregate_episodes = 0
+            started = time.perf_counter()
+            rollout_index = 0
+            while agent.total_steps < budget:
+                restart_obs = begin_rollout()
+                if restart_obs is not None:
+                    agent.start_episode(restart_obs)
+                remaining = budget - agent.total_steps
+                target = min(ROLLOUT_STEPS, remaining)
+                finish_episode = remaining > ROLLOUT_STEPS + DEFAULT_MAX_STEPS
+                agent.cfg.n_steps = target
+                batch, rollout, stats = agent.collect(
+                    env,
+                    stop_at_limit=not finish_episode,
+                    stop_at_episode_end=finish_episode,
+                )
+                stats = agent.update(batch, rollout, stats)
+                aggregate_successes += stats["successes"]
+                aggregate_episodes += stats["completed_episodes"]
+                layouts = [
+                    int(layout)
+                    for layout in dict.fromkeys(stream_state["used_layouts"])
+                ]
+                row = {
+                    "cadence": cadence,
+                    "seed": seed,
+                    "rollout": rollout_index,
+                    "environment_steps": len(batch["obs"]),
+                    "total_steps": agent.total_steps,
+                    "layout_count": len(layouts),
+                    "layouts_used": json.dumps(layouts),
+                    "successes": stats["successes"],
+                    "episodes_completed": stats["completed_episodes"],
+                    "success_rate": stats["succ"],
+                    "advantage_std_pre_norm": stats["advantage_std_pre_norm"],
+                    "entropy": stats["action_entropy"],
+                }
+                rollout_rows.append(row)
+                _append_csv(
+                    os.path.join(out_dir, "rollouts.csv"),
+                    list(row),
+                    row,
+                )
+                rollout_index += 1
+            final_validation = _evaluation_metrics(
+                agent, "plain_ppo", episodes=VALIDATION_EPISODES
+            )
+            recent = list(agent.episode_history)
+            row = {
+                "cadence": cadence,
+                "seed": seed,
+                "steps": agent.total_steps,
+                "training_episodes": aggregate_episodes,
+                "training_successes": aggregate_successes,
+                "training_success_rate": (
+                    aggregate_successes / aggregate_episodes
+                    if aggregate_episodes else float("nan")
+                ),
+                "final_100_train_success": float(np.mean(
+                    [episode[0] for episode in recent[-100:]]
+                )) if recent else float("nan"),
+                "mean_advantage_std_pre_norm": float(np.mean([
+                    item["advantage_std_pre_norm"] for item in rollout_rows
+                    if item["cadence"] == cadence and item["seed"] == seed
+                ])),
+                "mean_rollout_entropy": float(np.mean([
+                    item["entropy"] for item in rollout_rows
+                    if item["cadence"] == cadence and item["seed"] == seed
+                ])),
+                "validation_success": final_validation["validation_success"],
+                "validation_return": final_validation["validation_return"],
+                "wall_seconds": time.perf_counter() - started,
+            }
+            per_seed_rows.append(row)
+            _append_csv(
+                os.path.join(out_dir, "per_seed.csv"),
+                list(row),
+                row,
+            )
+            print(
+                f"[layout cadence={cadence} seed={seed}] "
+                f"train={row['training_success_rate']:.3f} "
+                f"validation={row['validation_success']:.3f} "
+                f"steps={agent.total_steps}",
+                flush=True,
+            )
+
+    summary_rows = []
+    metrics = (
+        "training_success_rate", "final_100_train_success",
+        "mean_advantage_std_pre_norm", "mean_rollout_entropy",
+        "validation_success", "validation_return", "wall_seconds",
+    )
+    for cadence in ("rollout", "episode"):
+        for metric in metrics:
+            values = [float(row[metric]) for row in per_seed_rows
+                      if row["cadence"] == cadence]
+            summary_rows.append({
+                "cadence": cadence,
+                "metric": metric,
+                "n": len(values),
+                "mean": statistics.mean(values),
+                "median": statistics.median(values),
+                "sample_std": statistics.stdev(values) if len(values) > 1 else 0.0,
+            })
+    _write_csv(os.path.join(out_dir, "summary.csv"), summary_rows)
+    _write_layout_cadence_report(
+        os.path.join(out_dir, "REPORT.md"), budget, per_seed_rows,
+        summary_rows, rollout_rows,
+    )
+    print(
+        f"layout_cadence_results={os.path.abspath(out_dir)} "
+        f"runs={len(per_seed_rows)} rollouts={len(rollout_rows)}",
+        flush=True,
+    )
+
+
+def _write_layout_cadence_report(path, budget, per_seed_rows, summary_rows,
+                                 rollout_rows):
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write("# TRAIN layout-cadence diagnostic\n\n")
+        stream.write(
+            f"Plain PPO, {budget:,} training environment steps per run, same three "
+            f"seeds ({', '.join(map(str, PILOT_SEEDS))}) under both schedules. "
+            "The rollout schedule keeps one TRAIN layout fixed for a rollout and "
+            "changes it between rollouts; the episode schedule draws a new TRAIN "
+            "layout after every episode. Both use the frozen benchmark parameters "
+            f"({DEFAULT_SIZE}x{DEFAULT_SIZE}, {DEFAULT_N_OBSTACLES} obstacles, "
+            f"minimum path {DEFAULT_MIN_PATH_LEN}, max steps {DEFAULT_MAX_STEPS}). "
+            "Validation is reported separately over all 50 VALIDATION layouts. "
+            "No TEST layouts are generated or inspected.\n\n"
+        )
+        stream.write(
+            "Per-rollout logging records completed-episode successes, pre-normalization "
+            "advantage standard deviation, and sampled-action entropy. The policy "
+            "receives only reset/step access and raw observations; layout identifiers "
+            "are retained only by the external diagnostic logger.\n\n"
+        )
+        stream.write("## Per-seed results\n\n")
+        stream.write(
+            "| Cadence | Seed | Train success | Last-100 train success | "
+            "Validation success | Mean pre-norm advantage SD | Mean entropy | Steps |\n"
+            "|---|---:|---:|---:|---:|---:|---:|---:|\n"
+        )
+        for row in per_seed_rows:
+            stream.write(
+                f"| {row['cadence']} | {row['seed']} | "
+                f"{row['training_success_rate']:.3f} | "
+                f"{row['final_100_train_success']:.3f} | "
+                f"{row['validation_success']:.3f} | "
+                f"{row['mean_advantage_std_pre_norm']:.4f} | "
+                f"{row['mean_rollout_entropy']:.4f} | {row['steps']} |\n"
+            )
+        stream.write("\n## Across-seed summary\n\n")
+        stream.write(
+            "| Cadence | Metric | n | Mean | Median | Sample SD |\n"
+            "|---|---|---:|---:|---:|---:|\n"
+        )
+        for row in summary_rows:
+            stream.write(
+                f"| {row['cadence']} | {row['metric']} | {row['n']} | "
+                f"{row['mean']:.4f} | {row['median']:.4f} | "
+                f"{row['sample_std']:.4f} |\n"
+            )
+        violations = [
+            row for row in rollout_rows
+            if row["cadence"] == "rollout" and row["layout_count"] != 1
+        ]
+        stream.write(
+            f"\nRollouts logged: {len(rollout_rows)}. One-layout-per-rollout "
+            f"violations: {len(violations)}. Per-rollout data are in `rollouts.csv`.\n"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default="diagnostics/stage3_5")
     parser.add_argument("--timing-only", action="store_true")
     parser.add_argument("--timing-steps", type=int, default=5000)
     parser.add_argument("--budget", type=int, default=BUDGET)
+    parser.add_argument("--layout-cadence", action="store_true")
     args = parser.parse_args()
     if args.timing_only:
         run_timing(args.out, args.timing_steps, args.budget)
+    elif args.layout_cadence:
+        run_layout_cadence(args.out, args.budget)
     else:
         run_full(args.out, args.budget)
 

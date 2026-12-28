@@ -97,7 +97,9 @@ class Stage3Tests(unittest.TestCase):
     def test_context_encoder_trains_from_next_observation_prediction(self):
         env = GridWorld(max_steps=4)
         agent = Agent(
-            Config.from_preset("ppo", n_steps=2, epochs=1, minibatch=2, h_dim=8),
+            Config.from_preset(
+                "ppo", context_dim=32, n_steps=2, epochs=1, minibatch=2, h_dim=8
+            ),
             env.obs_dim,
             env.N_ACTIONS,
             env.N_SCENARIOS,
@@ -137,7 +139,9 @@ class Stage3Tests(unittest.TestCase):
 
     def test_policy_update_does_not_train_context_encoder(self):
         env = GridWorld()
-        cfg = Config.from_preset("ppo", h_dim=8, epochs=1, minibatch=2)
+        cfg = Config.from_preset(
+            "ppo", context_dim=32, h_dim=8, epochs=1, minibatch=2
+        )
         agent = Agent(cfg, env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=5)
         observations = agent.T(np.stack([env.reset(), env.reset()]))
         actions = agent.T([0, 1], torch.long)

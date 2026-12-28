@@ -176,8 +176,12 @@ class GridWorld:
         self.t += 1
         self._count()
         success = tuple(self.pos) == self.goal
-        done = success or self.t >= self.max_steps
-        return self._obs(), (1.0 if success else 0.0), done, {"success": success}
+        truncated = self.t >= self.max_steps and not success
+        done = success or truncated
+        return self._obs(), (1.0 if success else 0.0), done, {
+            "success": success,
+            "truncated": truncated,
+        }
 
     def _patch(self, arr, pad_val):
         v = self.view
