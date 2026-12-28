@@ -10,10 +10,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-from env import GridWorld
+from env import GridWorld, TRAIN_SEEDS
 from agent import Agent, Config, PRESETS
 
-LAYOUT_NAMES = {0: "A", 1: "B"}
+LAYOUT_NAMES = {1000: "A", 1001: "B"}
 
 
 def run_episode(agent, env, fixed_z=None, start=None, n_steps=None):
@@ -84,7 +84,7 @@ def evaluate(agent, seed, n_eps=20, with_hist=False):
 def _evaluate(agent, seed, n_eps=20, with_hist=False):
     c, out, hist = agent.cfg, {}, {}
     for lid, lname in LAYOUT_NAMES.items():
-        env = GridWorld(layout=lid)
+        env = GridWorld(seed=lid, split="validation")
         res = [run_episode(agent, env) for _ in range(n_eps)]
         out[f"succ_{lname}"] = float(np.mean([r[0] for r in res]))
         out[f"cov_{lname}"] = float(np.mean([len(r[1]) for r in res]) / len(env.free_cells()))
@@ -111,7 +111,8 @@ def _evaluate(agent, seed, n_eps=20, with_hist=False):
 def train(variant, seed, steps, shift, out_dir, eval_every, overrides=None):
     torch.manual_seed(seed); np.random.seed(seed); torch.set_num_threads(1)
     cfg = Config.from_preset(variant, **(overrides or {}))
-    env = GridWorld(layout=0)
+    train_seeds = TRAIN_SEEDS[seed % len(TRAIN_SEEDS)], TRAIN_SEEDS[(seed + 100) % len(TRAIN_SEEDS)]
+    env = GridWorld(seed=train_seeds[0])
     agent = Agent(cfg, env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=seed)
     path = os.path.join(out_dir, variant, f"seed{seed}"); os.makedirs(path, exist_ok=True)
     json.dump(asdict(cfg), open(os.path.join(path, "config.json"), "w"), indent=1)
@@ -119,7 +120,7 @@ def train(variant, seed, steps, shift, out_dir, eval_every, overrides=None):
     next_eval = 0
     while agent.total_steps < steps:
         if not shifted and agent.total_steps >= shift:
-            env.set_layout(1); agent.on_env_change(); shifted = True; agent.obs = None
+            env.set_layout(train_seeds[1]); agent.on_env_change(); shifted = True; agent.obs = None
         if agent.total_steps >= next_eval:
             m, _ = evaluate(agent, seed)
             m.update(step=agent.total_steps, phase=int(shifted), wall=time.time() - t0)

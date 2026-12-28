@@ -29,12 +29,12 @@ the sparse task reward, preventing the high-level selector from being the only c
 to discover the target.
 
 ## Experiment protocol
-The goal is deliberately hidden; the agent must discover it from sparse success reward. A layout
-context bit is observable, but does not encode the target; this matches the supplied environment-change
-signal and lets the policy retain context-specific behavior. The start is midway along the left edge
-so the two layouts' corner goals are comparable in distance. Layout A is used for `--shift` steps,
-then layout B introduces new obstacles and a relocated hidden goal. Every
-`--eval_every` steps both layouts are evaluated, so you get learning curves, discovery and retention.
+The environment now generates seeded layouts with random obstacles and a reachable random hidden goal.
+The observation has 52 values: normalized position, a local 5x5 obstacle patch, and a local 5x5
+episode-visit patch; it contains no goal or layout-context field. TRAIN seeds are 0-199, VALIDATION
+seeds are 1000-1049, and TEST seeds are 5000-5099. Development and calibration do not use TEST.
+The existing `train.py` harness still invokes its legacy environment-change hook at `--shift`; Stage 3
+is responsible for removing that privileged signal.
 
 ## Metrics (analysis/summary.md, metrics.png)
 - pre_AUC_succA: learning speed on A; final_succ_A / final_succ_B
@@ -59,10 +59,10 @@ then layout B introduces new obstacles and a relocated hidden goal. Every
 - LCORPP needs ASP reasoning + POMDP planning and does not plug into a neural RL agent; omitted.
 - Tune: beta_max, diayn_coef, ewc_lambda in agent.Config.
 
-## Thesis benchmark status
+## Historical pilot results
 
-The hidden-target benchmark was balanced to give layouts A and B comparable shortest-path distance
-(14 and 13 moves). All metrics below use one seed (seed 0) and are only seed-level evidence.
+The fixed-layout, single-seed results below predate the procedural benchmark. They are historical
+observations only, not evidence that a variant is effective or that the thesis hypothesis is supported.
 
 | Variant | Layout A final | Layout B final | Retention | Adaptation |
 |---|---:|---:|---:|---:|
@@ -73,8 +73,5 @@ The hidden-target benchmark was balanced to give layouts A and B comparable shor
 | `full` context-aware | 0% | 20% | 0% | threshold not reached |
 | `full_replay` | 0% | 30% | 0% | threshold reached by evaluation immediately after discovery |
 
-A defensible thesis can report the adaptation benefit of the task-aware coordinated variant, while
-explicitly treating it as a staged ablation result rather than a solved benchmark claim. The plain
-PPO control establishes that the environment is learnable; low ablation scores establish that the
-hierarchical and continual-learning components add real inductive cost. Before making performance
-claims, run at least five seeds for `ppo`, `hier`, `full_nocount`, `full`, and `full_replay`.
+See [BENCHMARK.md](BENCHMARK.md) for the calibrated procedural benchmark, its frozen parameters,
+and the unvarnished calibration results.

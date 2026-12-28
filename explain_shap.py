@@ -15,8 +15,8 @@ def main(run, out):
     agent.load_state_dict(torch.load(os.path.join(run, "model.pt")))
     net = ScenarioNet(agent.enc, agent.clf).eval()
     X, y = [], []
-    for lid in (0, 1):
-        e = GridWorld(layout=lid); e.set_layout(lid)
+    for lid in (1000, 1001):
+        e = GridWorld(seed=lid, split="validation")
         for _ in range(15):
             o = e.reset(); z = 0
             for t in range(100):
@@ -39,9 +39,8 @@ def main(run, out):
         sv = np.stack(sv, -1); method = "gradient x input (fallback)"
     groups = {
         "agent position": slice(0, 2),
-        "layout context": slice(2, 3),
-        "local obstacles (5x5)": slice(3, 28),
-        "episode visit map (5x5)": slice(28, 53),
+        "local obstacles (5x5)": slice(2, 27),
+        "episode visit map (5x5)": slice(27, 52),
     }
     names = GridWorld.SCENARIO_NAMES
     imp = np.array([[np.abs(sv[:, s, c]).sum(1).mean() for c in range(4)] for s in groups.values()])

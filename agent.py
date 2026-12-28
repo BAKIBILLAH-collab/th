@@ -301,7 +301,8 @@ class Agent:
                     inv = F.cross_entropy(self.icm.inverse(torch.cat([h, hn], -1)), a[m])
                     fwd = F.mse_loss(self.icm.predict_next(h.detach(), a[m]), hn.detach())
                     loss = loss + 0.2 * inv + fwd
-                loss = loss + 0.1 * F.cross_entropy(self.clf(h), scen[m])
+                if c.adaptive:
+                    loss = loss + 0.1 * F.cross_entropy(self.clf(h), scen[m])
                 if c.use_diayn:
                     loss = loss + F.cross_entropy(self.disc(din[m]), z[m])
                 loss = loss + self._ewc_penalty(("enc", "ac"))
