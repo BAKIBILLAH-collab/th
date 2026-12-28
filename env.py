@@ -77,6 +77,36 @@ def make_layout(seed, size=DEFAULT_SIZE, n_obstacles=DEFAULT_N_OBSTACLES,
     )
 
 
+def unannounced_layout_stream(env, next_seed, switch_after):
+    """Switch at the first natural reset after a step threshold, without a signal."""
+    state = {
+        "steps": 0,
+        "pending": False,
+        "actual_switch_step": None,
+    }
+
+    class EnvironmentView:
+        def reset(self, start=None):
+            if state["pending"]:
+                env.set_layout(next_seed)
+                state["actual_switch_step"] = state["steps"]
+                state["pending"] = False
+            return env.reset(start)
+
+        def step(self, action):
+            result = env.step(action)
+            state["steps"] += 1
+            if (
+                state["actual_switch_step"] is None
+                and state["steps"] >= switch_after
+                and result[2]
+            ):
+                state["pending"] = True
+            return result
+
+    return EnvironmentView(), state
+
+
 class GridWorld:
     MOVES = np.array([[0, -1], [0, 1], [-1, 0], [1, 0]])  # up, down, left, right
     N_ACTIONS = 4
@@ -147,15 +177,7 @@ class GridWorld:
         self._count()
         success = tuple(self.pos) == self.goal
         done = success or self.t >= self.max_steps
-        x, y = self.pos
-        info = dict(
-            success=success,
-            scenario=self.scenario(),
-            pos=tuple(self.pos),
-            visit_count=float(self.global_visits[self.layout_seed][y, x]),
-            episode_visit_count=float(self.visit[y, x]),
-        )
-        return self._obs(), (1.0 if success else 0.0), done, info
+        return self._obs(), (1.0 if success else 0.0), done, {"success": success}
 
     def _patch(self, arr, pad_val):
         v = self.view

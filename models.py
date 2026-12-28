@@ -39,6 +39,22 @@ class EnvContextEncoder(nn.Module):
         return self.next_obs(context)
 
 
+class RecurrentActorCritic(nn.Module):
+    """Recurrent PPO baseline over a fixed window of raw observations."""
+    def __init__(self, obs_dim, hidden_dim=64, n_actions=4):
+        super().__init__()
+        self.gru = nn.GRU(obs_dim, hidden_dim, batch_first=True)
+        self.pi = nn.Linear(hidden_dim, n_actions)
+        self.v = nn.Linear(hidden_dim, 1)
+
+    def forward(self, observations):
+        if observations.ndim == 2:
+            observations = observations.unsqueeze(0)
+        output, _ = self.gru(observations)
+        state = output[:, -1]
+        return self.pi(state), self.v(state).squeeze(-1)
+
+
 class ChangeDetector:
     """Detect persistent prediction-error anomalies, accelerated by return drops."""
     def __init__(self, min_history=20, z_threshold=3.0, return_drop=0.2,

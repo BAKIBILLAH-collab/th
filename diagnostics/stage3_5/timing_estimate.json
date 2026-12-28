@@ -1,0 +1,53 @@
+{
+  "timing_rows": [
+    {
+      "method": "plain_ppo",
+      "timing_steps": 5000,
+      "training_seconds": 5.552066099946387,
+      "training_steps_per_second": 900.565647092761,
+      "validation_episodes": 100,
+      "validation_seconds": 4.091079900041223,
+      "validation_episodes_per_second": 24.44342384977433
+    },
+    {
+      "method": "context_ppo",
+      "timing_steps": 5000,
+      "training_seconds": 45.03357039997354,
+      "training_steps_per_second": 111.02828302512158,
+      "validation_episodes": 100,
+      "validation_seconds": 14.450291599961929,
+      "validation_episodes_per_second": 6.920275574249551
+    },
+    {
+      "method": "recurrent_ppo",
+      "timing_steps": 5000,
+      "training_seconds": 8.83098039997276,
+      "training_steps_per_second": 566.188551388408,
+      "validation_episodes": 100,
+      "validation_seconds": 8.617132000043057,
+      "validation_episodes_per_second": 11.604789157169733
+    },
+    {
+      "method": "full",
+      "timing_steps": 5000,
+      "training_seconds": 16.191066200030036,
+      "training_steps_per_second": 308.81227574690075,
+      "validation_episodes": 100,
+      "validation_seconds": 16.090985400020145,
+      "validation_episodes_per_second": 6.214659793294873
+    }
+  ],
+  "runs_per_method": {
+    "plain_ppo": 10,
+    "context_ppo": 3,
+    "recurrent_ppo": 3,
+    "full": 3
+  },
+  "budget_per_run": 200000,
+  "validation_evaluations_per_run": 20,
+  "estimated_training_seconds": 10627.500479975715,
+  "estimated_validation_seconds": 3167.7205200097524,
+  "estimated_total_seconds": 13795.220999985468,
+  "estimated_total_hours": 3.832005833329297,
+  "assumptions": "Linear extrapolation from 5,000 training steps and one 100-episode validation pass per method; excludes small final skill-behaviour probes."
+}

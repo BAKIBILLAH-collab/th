@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from env import GridWorld, TRAIN_SEEDS
+from env import GridWorld, TRAIN_SEEDS, unannounced_layout_stream
 from agent import Agent, Config, PRESETS
 from context_analysis import detection_metrics
 
@@ -124,18 +124,22 @@ def train(variant, seed, steps, shift, out_dir, eval_every, overrides=None):
     torch.manual_seed(seed); np.random.seed(seed); torch.set_num_threads(1)
     cfg = Config.from_preset(variant, **(overrides or {}))
     train_seeds = TRAIN_SEEDS[seed % len(TRAIN_SEEDS)], TRAIN_SEEDS[(seed + 100) % len(TRAIN_SEEDS)]
-    env = GridWorld(seed=train_seeds[0])
-    agent = Agent(cfg, env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=seed)
+    base_env = GridWorld(seed=train_seeds[0])
+    env, stream_state = unannounced_layout_stream(
+        base_env, train_seeds[1], switch
+    )
+    agent = Agent(
+        cfg, base_env.obs_dim, base_env.N_ACTIONS, base_env.N_SCENARIOS, seed=seed
+    )
     path = os.path.join(out_dir, variant, f"seed{seed}"); os.makedirs(path, exist_ok=True)
     json.dump(asdict(cfg), open(os.path.join(path, "config.json"), "w"), indent=1)
     tr_rows, ev_rows, shifted, t0 = [], [], False, time.time()
     switch_step = None
     next_eval = 0
     while agent.total_steps < steps:
-        if not shifted and agent.total_steps >= shift:
-            env.set_layout(train_seeds[1]); shifted = True
-            switch_step = agent.total_steps
-            agent.obs = None
+        if not shifted and stream_state["actual_switch_step"] is not None:
+            shifted = True
+            switch_step = stream_state["actual_switch_step"]
         if agent.total_steps >= next_eval:
             m, _ = evaluate(agent, seed)
             m.update(step=agent.total_steps, phase=int(shifted), wall=time.time() - t0)
@@ -144,6 +148,9 @@ def train(variant, seed, steps, shift, out_dir, eval_every, overrides=None):
                   f"miA={m['mi_A']:.2f} beta={agent.beta:.3f} ({m['wall']:.0f}s)", flush=True)
         B, H, st = agent.collect(env)
         st = agent.update(B, H, st)
+        if not shifted and stream_state["actual_switch_step"] is not None:
+            shifted = True
+            switch_step = stream_state["actual_switch_step"]
         stable_steps = switch_step if switch_step is not None else agent.total_steps
         st.update(detection_metrics(agent.detector.fire_steps, switch_step, stable_steps))
         st.update(step=agent.total_steps, phase=int(shifted), wall=time.time() - t0)
