@@ -135,6 +135,7 @@ class Agent:
 
         self.beta = c.beta_fixed if c.use_icm else 0.0
         self.int_std = None
+        self.count_std = None
         self.icm_ema = None
         self.obs = None; self.need_skill = True; self.z = 0
         self.skill_start = np.zeros(2, np.float32); self.opt_step = 0
@@ -221,6 +222,9 @@ class Agent:
                     self.need_skill = True
             if len(B["obs"]) >= c.n_steps and (opt_end if c.use_hier else True):
                 break
+        if c.use_hier:
+            with torch.no_grad():
+                H["last_v"] = float(self.high(self.enc(self.T(self.obs)))[1])
         cells_after = sum((env.global_visits[i] > 0).sum() for i in env.global_visits)
         free = (env.grid == 0).sum()
         stats = dict(succ=float(np.mean(eps_succ)) if eps_succ else 0.0,
@@ -249,13 +253,14 @@ class Agent:
             disc_acc = float((logq.argmax(-1) == z).float().mean()) if c.use_diayn else 0.0
             scen_p = F.softmax(self.clf(h), -1).mean(0).numpy()
             last_v = float(self.ac(self.enc(self.T(self.obs)), self.zoh(self.z))[1])
-            last_high_v = float(self.high(self.enc(self.T(self.obs)))[1]) if c.use_hier else 0.0
 
         bs = float(r_int_raw.std()) + 1e-6
         self.int_std = bs if self.int_std is None else 0.9 * self.int_std + 0.1 * bs
         r_int = r_int_raw / self.int_std
         if c.use_count_novelty:
-            r_int = r_int + c.count_novelty_coef * r_count
+            count_scale = float(r_count.std()) + 1e-6
+            self.count_std = count_scale if self.count_std is None else 0.9 * self.count_std + 0.1 * count_scale
+            r_int = r_int + c.count_novelty_coef * r_count / self.count_std
 
         # --- reward composition (this is where the curiosity coefficient beta_t acts)
         r_low = self._compose_low_reward(r_ext, r_int, r_div)
@@ -265,7 +270,7 @@ class Agent:
 
         self._update_low(obs, nobs, a, z, zoh, old_logp, adv_t, ret_t, scen, din)
         if c.use_hier and len(H["obs"]) > 1:
-            self._update_high(B, H, r_ext, r_int, done, last_high_v)
+            self._update_high(B, H, r_ext, r_int, done, H["last_v"])
 
         self.recent.append(dict(obs=obs.clone(), z=z.clone(), H_obs=self.T(np.array(H["obs"])) if H["obs"] else None))
 

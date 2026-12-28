@@ -23,7 +23,7 @@ Architecture -> file map
 
 ## Variants (ablation ladder = your staged plan)
 ppo -> ppo_icm -> diayn -> hier_free -> hier -> full_nocount -> full ; plus full_replay, full_mcmc.
-`full` adds inverse-square-root within-episode state-count novelty to ICM; `full_nocount` is the matched ablation.
+`full` adds within-episode inverse-square-root state-count novelty to ICM. Each intrinsic term is normalized by its own running standard deviation before the shared `beta` scaling; `full_nocount` is the matched ablation.
 `hier_free` keeps DIAYN skills reward-free; `hier` and the full variants also train skill policies with
 the sparse task reward, preventing the high-level selector from being the only component that can learn
 to discover the target.

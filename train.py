@@ -84,7 +84,7 @@ def evaluate(agent, seed, n_eps=20, with_hist=False):
 def _evaluate(agent, seed, n_eps=20, with_hist=False):
     c, out, hist = agent.cfg, {}, {}
     for lid, lname in LAYOUT_NAMES.items():
-        env = GridWorld(layout=lid); env.rng_seed = seed
+        env = GridWorld(layout=lid)
         res = [run_episode(agent, env) for _ in range(n_eps)]
         out[f"succ_{lname}"] = float(np.mean([r[0] for r in res]))
         out[f"cov_{lname}"] = float(np.mean([len(r[1]) for r in res]) / len(env.free_cells()))
