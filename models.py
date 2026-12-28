@@ -1,0 +1,98 @@
+"""All neural modules of the architecture (one class per box in the diagram)."""
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class StateEncoder(nn.Module):
+    """1. Perception: raw observation s_t -> representation h_t (MLP)."""
+    def __init__(self, obs_dim, h_dim=64):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(obs_dim, 128), nn.ReLU(), nn.Linear(128, h_dim), nn.ReLU())
+
+    def forward(self, x):
+        return self.net(x)
+
+
+class ScenarioClassifier(nn.Module):
+    """2. Scenario analysis: C(h_t) -> P(scenario | h_t)."""
+    def __init__(self, h_dim, n_scen=4):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(h_dim, 64), nn.ReLU(), nn.Linear(64, n_scen))
+
+    def forward(self, h):
+        return self.net(h)
+
+
+class ScenarioNet(nn.Module):
+    """Raw obs -> scenario logits. This is the model SHAP explains (features = raw obs dims)."""
+    def __init__(self, enc, clf):
+        super().__init__()
+        self.enc, self.clf = enc, clf
+
+    def forward(self, x):
+        return F.softmax(self.clf(self.enc(x)), -1)
+
+
+class ActorCritic(nn.Module):
+    """3A. PPO actor-critic, conditioned on skill z (one-hot)."""
+    def __init__(self, h_dim, n_skills, n_actions):
+        super().__init__()
+        self.trunk = nn.Sequential(nn.Linear(h_dim + n_skills, 128), nn.Tanh(), nn.Linear(128, 128), nn.Tanh())
+        self.pi, self.v = nn.Linear(128, n_actions), nn.Linear(128, 1)
+
+    def forward(self, h, z_oh):
+        x = self.trunk(torch.cat([h, z_oh], -1))
+        return self.pi(x), self.v(x).squeeze(-1)
+
+
+class HighLevel(nn.Module):
+    """6A. Options framework: high-level PPO policy that picks a skill every `option_len` steps."""
+    def __init__(self, h_dim, n_skills):
+        super().__init__()
+        self.trunk = nn.Sequential(nn.Linear(h_dim, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh())
+        self.pi, self.v = nn.Linear(64, n_skills), nn.Linear(64, 1)
+
+    def forward(self, h):
+        x = self.trunk(h)
+        return self.pi(x), self.v(x).squeeze(-1)
+
+
+class ICM(nn.Module):
+    """3B. Intrinsic Curiosity Module: inverse + forward model on h_t."""
+    def __init__(self, h_dim, n_actions):
+        super().__init__()
+        self.n_actions = n_actions
+        self.inverse = nn.Sequential(nn.Linear(2 * h_dim, 64), nn.ReLU(), nn.Linear(64, n_actions))
+        self.forward_m = nn.Sequential(nn.Linear(h_dim + n_actions, 64), nn.ReLU(), nn.Linear(64, h_dim))
+
+    def predict_next(self, h, a):
+        return self.forward_m(torch.cat([h, F.one_hot(a, self.n_actions).float()], -1))
+
+    def intrinsic(self, h, h_next, a):
+        """r_int = 0.5 * || phi_hat(s') - phi(s') ||^2  (averaged over feature dim)."""
+        return 0.5 * ((self.predict_next(h, a) - h_next) ** 2).mean(-1)
+
+
+class Discriminator(nn.Module):
+    """5. DIAYN discriminator q(z | s'). Input = [pos', pos' - pos_at_skill_start]."""
+    def __init__(self, in_dim, n_skills):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(in_dim, 64), nn.ReLU(), nn.Linear(64, 64), nn.ReLU(), nn.Linear(64, n_skills))
+
+    def forward(self, x):
+        return self.net(x)
+
+
+class CuriosityController(nn.Module):
+    """3C. Adaptive curiosity controller: features -> Gaussian over a pre-sigmoid logit u.
+    beta_t = beta_max * sigmoid(u). Trained by REINFORCE on a learning-progress meta-reward."""
+    def __init__(self, in_dim, init_logit=0.0):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(in_dim, 32), nn.Tanh(), nn.Linear(32, 1))
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.constant_(self.net[-1].bias, init_logit)
+        self.log_std = nn.Parameter(torch.tensor(-0.5))
+
+    def forward(self, f):
+        return self.net(f).squeeze(-1), self.log_std.clamp(-1.5, 0.5).exp()
