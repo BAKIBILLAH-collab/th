@@ -41,6 +41,54 @@ The seed variance is large and must not be hidden: the target was defined on
 the 3-seed PPO mean, and this calibration alone does not establish reliable
 performance.
 
+## Benchmark v2 diagnostic
+
+V1 goal locations are concentrated toward the right/bottom edges. The 200
+TRAIN layouts contain 26 distinct goal cells, and the 50 VALIDATION layouts
+contain 12. The eight most common TRAIN cells account for 157/200 layouts
+(78.5%): `(11,0)` 32, `(9,11)` 23, `(11,1)` 19, `(11,10)` 18, `(10,11)` 18,
+`(11,9)` 17, `(10,0)` 16, and `(10,10)` 14. A scripted reference that
+obstacle-aware navigates through these cells in frequency order, without
+reading the goal, succeeds on 47/50 VALIDATION layouts (94%). It has access
+to the full obstacle map, so this is not a policy-fair baseline. Per-cell and
+per-layout raw results are in `diagnostics/benchmark_v2/`.
+
+V2 is a separate benchmark: it keeps the 12x12 grid, 15 obstacles, 70-step
+limit, and 52-dimensional observation, but randomizes feasible start cells
+and samples goals in eight compass-direction sectors. The minimum path
+constraint is 6. Direction assignment is balanced by a seeded permutation in
+each block of eight layout seeds. Training selects a new TRAIN layout at each
+episode reset; the policy-facing environment exposes only `reset` and `step`.
+The v1 `GridWorld` generator and frozen v1 parameters are unchanged.
+
+V2's 200 TRAIN layouts use 103 distinct starts and 101 distinct goals; its 50
+VALIDATION layouts use 39 distinct starts and 41 distinct goals. TRAIN has
+exactly 25 layouts in each goal-direction sector. VALIDATION has six or seven
+per sector. Start quadrant counts (NW, NE, SW, SE) are 48, 51, 46, 55 for
+TRAIN and 14, 12, 17, 7 for VALIDATION; goal quadrant counts are 56, 42, 43,
+59 and 15, 11, 11, 13, respectively. The validation start counts show
+sampling variation, so V2 randomizes spatial position rather than enforcing
+equal per-quadrant quotas. Full distributions are saved as CSVs alongside the
+results.
+
+Plain PPO and recurrent PPO were trained for 200,000 environment steps on
+each of the same three seeds (0–2), drawing new TRAIN layouts each episode.
+Each validation score averages 100 sampled-action episodes, two on each of
+the 50 VALIDATION layouts. Results are descriptive only (n=3); no TEST seeds
+were generated or inspected.
+
+| Method | Seed 0 | Seed 1 | Seed 2 | Validation mean | Median | Sample SD |
+|---|---:|---:|---:|---:|---:|---:|
+| Plain PPO | 17% | 5% | 33% | 18.33% | 17% | 14.05 pp |
+| Recurrent PPO (GRU) | 16% | 23% | 22% | 20.33% | 22% | 3.79 pp |
+
+Across only three seeds, recurrent PPO's validation mean is 2 percentage
+points higher, with substantial uncertainty; these results do not establish
+an advantage. Aggregate training success was 17.61% for PPO and 20.22% for
+recurrent PPO. Per-seed metrics, rollout-level successes, pre-normalization
+advantage standard deviations, entropy, layout usage, and complete split
+distributions are in `diagnostics/benchmark_v2/`.
+
 #### Calibration attempts
 
 These candidate runs are retained to make the one-time tuning history

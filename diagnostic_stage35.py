@@ -116,8 +116,9 @@ class RecurrentPPO:
         if self.obs is None:
             self.start_episode(env.reset())
         sequences, actions, logps, values = [], [], [], []
-        rewards, dones, entropies = [], [], []
+        rewards, terminated, episode_end, bootstrap_values, entropies = [], [], [], [], []
         completed = 0
+        successes = 0
         while len(actions) < n_steps:
             sequence = self._window(self.history, self.obs)
             with torch.no_grad():
@@ -132,18 +133,31 @@ class RecurrentPPO:
             logps.append(logp)
             values.append(float(value.item()))
             rewards.append(float(reward))
-            dones.append(float(done))
+            truncated = bool(info.get("truncated", False))
+            terminated.append(float(done and not truncated))
+            episode_end.append(float(done))
             entropies.append(entropy)
             self.episode_entropy.append(entropy)
             self.episode_return += reward
             self.total_steps += 1
             self.history.append(np.asarray(self.obs, dtype=np.float32).copy())
+            bootstrap_value = None
+            if truncated:
+                next_sequence = self._window(self.history, next_obs)
+                with torch.no_grad():
+                    _, next_value = self.model(
+                        torch.as_tensor(next_sequence).unsqueeze(0)
+                    )
+                bootstrap_value = float(next_value.item())
+            bootstrap_values.append(bootstrap_value)
             if done:
+                success = float(info["success"])
                 self.episode_history.append((
-                    float(info["success"]),
+                    success,
                     float(self.episode_return),
                     float(np.mean(self.episode_entropy)),
                 ))
+                successes += int(success)
                 completed += 1
                 self.start_episode(env.reset())
             else:
@@ -154,19 +168,25 @@ class RecurrentPPO:
         advantages, returns = gae(
             np.asarray(rewards, np.float32),
             np.asarray(values, np.float32),
-            np.asarray(dones, np.float32),
+            np.asarray(terminated, np.float32),
             float(last_value.item()),
             self.gamma,
             self.lam,
+            bootstrap_values=bootstrap_values,
+            episode_end=np.asarray(episode_end, np.float32),
         )
+        return_advantage_std = float(advantages.std())
         return {
             "sequences": np.asarray(sequences, np.float32),
             "actions": np.asarray(actions, np.int64),
             "logps": np.asarray(logps, np.float32),
             "advantages": advantages,
             "returns": returns,
+            "advantage_std_pre_norm": return_advantage_std,
             "entropies": np.asarray(entropies, np.float32),
             "completed": completed,
+            "completed_episodes": completed,
+            "successes": successes,
         }
 
     def update(self, batch):
