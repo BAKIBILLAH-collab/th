@@ -1,0 +1,555 @@
+"""The coordinated agent. One class wires every component of the architecture together.
+
+Information flow per update
+    env obs -> StateEncoder -> h
+    h -> ScenarioClassifier (aux, SHAP target) ; h -> ICM -> r_int ; (pos, dpos) -> Discriminator -> r_div
+    CuriosityController(scenario, ICM error, progress, diversity, change flag) -> beta_t
+    low-level PPO (skill-conditioned)  reward = ext_coef*r_ext + diayn_coef*r_div + beta_t*r_int
+                                                 r_ext + beta_t*r_int + diayn_coef*r_div    (flat variants)
+    high-level PPO (option selection)   reward = sum_ext + beta_t*sum_int over the option
+    optional MCMC posterior over "best beta" scales the controller's exploration noise
+    on environment change: EWC consolidation or policy-distillation replay
+"""
+import math
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.distributions import Categorical, Normal
+
+from models import (StateEncoder, ScenarioClassifier, ActorCritic, HighLevel, ICM,
+                    Discriminator, CuriosityController, EnvContextEncoder,
+                    ChangeDetector)
+
+PRESETS = {
+    "ppo":         dict(use_icm=False, use_diayn=False, use_hier=False, adaptive=False, continual="none"),
+    "ppo_icm":     dict(use_icm=True,  use_diayn=False, use_hier=False, adaptive=False, continual="none"),
+    "diayn":       dict(use_icm=True,  use_diayn=True,  use_hier=False, adaptive=False, continual="none"),
+    "hier_free":   dict(use_icm=True,  use_diayn=True,  use_hier=True,  adaptive=False, continual="none", low_ext_coef=0.0),
+    "hier":        dict(use_icm=True,  use_diayn=True,  use_hier=True,  adaptive=False, continual="none"),
+    "full":        dict(use_icm=True,  use_diayn=True,  use_hier=True,  adaptive=True,  continual="ewc", use_count_novelty=True),
+    "full_nocount":dict(use_icm=True,  use_diayn=True,  use_hier=True,  adaptive=True,  continual="ewc"),
+    "full_replay": dict(use_icm=True,  use_diayn=True,  use_hier=True,  adaptive=True,  continual="replay", use_count_novelty=True),
+    "full_mcmc":   dict(use_icm=True,  use_diayn=True,  use_hier=True,  adaptive=True,  continual="ewc", use_mcmc=True, use_count_novelty=True),
+}
+
+
+@dataclass
+class Config:
+    name: str = "full"
+    use_icm: bool = True
+    use_diayn: bool = True
+    use_hier: bool = True
+    adaptive: bool = True
+    use_count_novelty: bool = False
+    use_mcmc: bool = False
+    continual: str = "ewc"            # none | ewc | replay
+    low_ext_coef: float = 1.0
+    n_skills: int = 6
+    option_len: int = 10
+    h_dim: int = 64
+    context_dim: int = 32
+    n_steps: int = 512                # min rollout length per update
+    epochs: int = 4
+    minibatch: int = 128
+    lr: float = 5e-4
+    gamma: float = 0.99
+    lam: float = 0.95
+    clip: float = 0.2
+    ent_coef: float = 0.01
+    beta_fixed: float = 0.01
+    beta_max: float = 0.03
+    count_novelty_coef: float = 1.0
+    diayn_coef: float = 0.2
+    ewc_lambda: float = 100.0
+    replay_coef: float = 1.0
+
+    @staticmethod
+    def from_preset(name, **over):
+        return Config(name=name, **{**PRESETS[name], **over})
+
+
+def gae(r, v, done, last_v, gamma, lam):
+    T = len(r)
+    adv, g = np.zeros(T, np.float32), 0.0
+    for t in reversed(range(T)):
+        nv = last_v if t == T - 1 else v[t + 1]
+        nonterm = 1.0 - done[t]
+        delta = r[t] + gamma * nv * nonterm - v[t]
+        g = delta + gamma * lam * nonterm * g
+        adv[t] = g
+    return adv, adv + v
+
+
+class BetaPosterior:
+    """4. MCMC (random-walk Metropolis) over a Bayesian quadratic model
+       meta_reward ~ N(w0 + w1*b + w2*b^2, 1),  w ~ N(0, 2^2 I).
+    Returns the posterior std of the argmax-beta: how unsure are we about the best curiosity level?"""
+    def __init__(self, seed=0):
+        self.x, self.y, self.rng = [], [], np.random.RandomState(seed)
+
+    def add(self, b_norm, rm):
+        self.x.append(b_norm); self.y.append(rm)
+
+    def uncertainty(self, n_iter=600, burn=200):
+        if len(self.x) < 12:
+            return 1.0
+        x, y = np.array(self.x[-100:]), np.array(self.y[-100:])
+        y = (y - y.mean()) / (y.std() + 1e-8)
+        X = np.stack([np.ones_like(x), x, x ** 2], 1)
+        logp = lambda w: -0.5 * np.sum((y - X @ w) ** 2) - 0.5 * np.sum(w ** 2) / 4.0
+        w, lp, samples = np.zeros(3), None, []
+        lp = logp(w)
+        for i in range(n_iter):
+            prop = w + self.rng.normal(0, 0.15, 3)
+            lp2 = logp(prop)
+            if math.log(self.rng.rand() + 1e-12) < lp2 - lp:
+                w, lp = prop, lp2
+            if i >= burn and i % 4 == 0:
+                samples.append(w.copy())
+        grid = np.linspace(0, 1, 21)
+        pred = np.array(samples) @ np.stack([np.ones_like(grid), grid, grid ** 2])
+        return float(np.std(grid[pred.argmax(1)]))
+
+
+class Agent:
+    def __init__(self, cfg: Config, obs_dim, n_actions=4, n_scen=4, seed=0):
+        self.cfg, self.nA = cfg, n_actions
+        self.K = cfg.n_skills if cfg.use_diayn else 1
+        self.rng = np.random.RandomState(seed)
+        c = cfg
+        self.enc = StateEncoder(obs_dim, c.h_dim)
+        self.env_context = EnvContextEncoder(obs_dim, n_actions, c.context_dim)
+        self.ac = ActorCritic(c.h_dim, self.K, n_actions, c.context_dim)
+        self.high = HighLevel(c.h_dim, self.K, c.context_dim)
+        self.icm = ICM(c.h_dim, n_actions)
+        self.disc = Discriminator(4, self.K)
+        self.clf = ScenarioClassifier(c.h_dim, n_scen)
+        p = lambda *ms: [q for m in ms for q in m.parameters()]
+        self.opt = torch.optim.Adam(p(self.enc, self.ac, self.icm, self.disc), lr=c.lr)
+        self.opt_context = torch.optim.Adam(self.env_context.parameters(), lr=c.lr)
+        self.opt_high = torch.optim.Adam(self.high.parameters(), lr=c.lr)
+        init_logit = math.log((c.beta_fixed / c.beta_max) / (1 - c.beta_fixed / c.beta_max))
+        self.ctrl = CuriosityController(c.h_dim + c.context_dim + 7, init_logit)
+        self.opt_ctrl = torch.optim.Adam(self.ctrl.parameters(), lr=3e-3)
+        self.post = BetaPosterior(seed)
+
+        self.beta = c.beta_fixed if c.use_icm else 0.0
+        self.int_std = None
+        self.count_std = None
+        self.icm_ema = None
+        self.obs = None; self.need_skill = True; self.z = 0
+        self.skill_start = np.zeros(2, np.float32); self.opt_step = 0
+        self.ep_ret = 0.0
+        self.context_history = deque(maxlen=16)
+        self.return_history = deque(maxlen=20)
+        self.detector = ChangeDetector()
+        # controller state
+        self.prev = None; self.baseline = 0.0; self.change_flag = 0.0
+        self.prev_succ = 0.0; self.prev_acc = 0.0; self.unc = 1.0
+        # continual learning state
+        self.recent = deque(maxlen=6)
+        self.ewc = []            # list of (fisher, theta_star)
+        self.ewc_max_terms = 4
+        self.replay = None
+        self.total_steps = 0
+
+    # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def T(x, dtype=torch.float32):
+        return torch.as_tensor(np.asarray(x), dtype=dtype)
+
+    def zoh(self, z):
+        return F.one_hot(torch.as_tensor(z, dtype=torch.long), self.K).float()
+
+    def disc_in(self, pos_next, start_pos):
+        return torch.cat([pos_next, pos_next - start_pos], -1)
+
+    def _context_pairs(self, history, current=None):
+        pairs = np.zeros((16, self.env_context.gru.input_size), dtype=np.float32)
+        transitions = list(history)
+        if current is not None:
+            transitions.append(current)
+        transitions = transitions[-16:]
+        for row, (obs, action) in enumerate(transitions, start=16 - len(transitions)):
+            pairs[row, :len(obs)] = obs
+            pairs[row, len(obs) + action] = 1.0
+        return pairs
+
+    def current_context(self):
+        if not self.context_history:
+            return torch.zeros(self.cfg.context_dim)
+        pairs = self.T(self._context_pairs(self.context_history)).unsqueeze(0)
+        with torch.no_grad():
+            return self.env_context(pairs)[0].detach()
+
+    def reset_context(self):
+        self.context_history.clear()
+
+    def observe_context_transition(self, obs, action):
+        self.context_history.append((np.asarray(obs, dtype=np.float32).copy(), int(action)))
+
+    def select_skill_eval(self, obs):
+        with torch.no_grad():
+            h = self.enc(self.T(obs))
+            policy_state = torch.cat([h, self.current_context()])
+            logits, _ = self.high(policy_state)
+            return int(Categorical(logits=logits).sample())
+
+    def act_eval(self, obs, z):
+        with torch.no_grad():
+            h = self.enc(self.T(obs))
+            policy_state = torch.cat([h, self.current_context()])
+            logits, _ = self.ac(policy_state, self.zoh(z))
+            return int(Categorical(logits=logits).sample())
+
+    # ------------------------------------------------------------------ rollout
+    def _pick_skill(self, H):
+        c, o = self.cfg, self.obs
+        if c.use_hier:
+            with torch.no_grad():
+                h = self.enc(self.T(o))
+                state = torch.cat([h, self.current_context()])
+                logits, v = self.high(state)
+                d = Categorical(logits=logits); z = d.sample()
+            H["obs"].append(o); H["h"].append(state.detach()); H["z"].append(int(z))
+            H["logp"].append(float(d.log_prob(z))); H["v"].append(float(v))
+            self.cur_opt = len(H["obs"]) - 1
+            self.z = int(z)
+        elif c.use_diayn:
+            self.z = int(self.rng.randint(self.K))
+        else:
+            self.z = 0
+        self.skill_start = o[:2].copy(); self.opt_step = 0
+
+    def collect(self, env):
+        c = self.cfg
+        B = {k: [] for k in [
+            "obs", "nobs", "z", "a", "logp", "v", "r", "done", "low_done",
+            "spos", "opt", "count_novelty", "ctx", "ctx_pairs",
+        ]}
+        H = {k: [] for k in ["obs", "h", "z", "logp", "v"]}
+        eps_succ, eps_ret = [], []
+        if self.obs is None:
+            self.obs = env.reset(); self.need_skill = True; self.ep_ret = 0.0
+        cells_before = sum((env.global_visits[i] > 0).sum() for i in env.global_visits)
+        while True:
+            if self.need_skill:
+                self._pick_skill(H); self.need_skill = False
+            o = self.obs
+            with torch.no_grad():
+                h = self.enc(self.T(o))
+                context = self.current_context()
+                state = torch.cat([h, context])
+                logits, v = self.ac(state, self.zoh(self.z))
+                d = Categorical(logits=logits); a = d.sample()
+            no, r, done, info = env.step(int(a))
+            self.opt_step += 1; self.total_steps += 1; self.ep_ret += r
+            context_sequence = self._context_pairs(
+                self.context_history, (o, int(a))
+            )
+            with torch.no_grad():
+                next_h = self.enc(self.T(no))
+                prediction_error = (
+                    float(self.icm.intrinsic(h, next_h, torch.as_tensor(int(a))).item())
+                    if c.use_icm else 0.0
+                )
+            opt_end = done or (c.use_hier and self.opt_step >= c.option_len)
+            for k, val in zip(B.keys(), [
+                o, no, self.z, int(a), float(d.log_prob(a)), float(v), r, float(done),
+                float(done or (c.use_hier and opt_end)), self.skill_start.copy(),
+                getattr(self, "cur_opt", 0), 1.0 / math.sqrt(info["episode_visit_count"]),
+                context.numpy().copy(), context_sequence,
+            ]):
+                B[k].append(val)
+            self.observe_context_transition(o, int(a))
+            if done:
+                eps_succ.append(float(info["success"])); eps_ret.append(self.ep_ret)
+                self.return_history.append(self.ep_ret)
+                self.ep_ret = 0.0
+                self.obs = env.reset(); self.need_skill = True
+                self.reset_context()
+            else:
+                self.obs = no
+                if opt_end:
+                    self.need_skill = True
+            recent_return = float(np.mean(self.return_history)) if self.return_history else None
+            if c.use_icm and self.detector.update(prediction_error, recent_return):
+                self._on_detected_change()
+            if len(B["obs"]) >= c.n_steps and (opt_end if c.use_hier else True):
+                break
+        if c.use_hier:
+            with torch.no_grad():
+                state = torch.cat([self.enc(self.T(self.obs)), self.current_context()])
+                H["last_v"] = float(self.high(state)[1])
+        cells_after = sum((env.global_visits[i] > 0).sum() for i in env.global_visits)
+        free = (env.grid == 0).sum()
+        stats = dict(succ=float(np.mean(eps_succ)) if eps_succ else 0.0,
+                     ret=float(np.mean(eps_ret)) if eps_ret else 0.0,
+                     n_eps=len(eps_succ), new_cells=float(cells_after - cells_before) / free,
+                     detector_z=self.detector.last_z,
+                     detector_fires=len(self.detector.fire_steps))
+        return B, H, stats
+
+    # ------------------------------------------------------------------- update
+    def update(self, B, H, stats):
+        c = self.cfg
+        obs, nobs = self.T(np.array(B["obs"])), self.T(np.array(B["nobs"]))
+        ctx = self.T(np.array(B["ctx"]))
+        ctx_pairs = self.T(np.array(B["ctx_pairs"]))
+        a = self.T(B["a"], torch.long); z = self.T(B["z"], torch.long)
+        old_logp = self.T(B["logp"]); r_ext = np.array(B["r"], np.float32)
+        r_count = np.asarray(B["count_novelty"], dtype=np.float32)
+        low_done = np.array(B["low_done"], np.float32); done = np.array(B["done"], np.float32)
+        spos = self.T(np.array(B["spos"]))
+        v_old = np.array(B["v"], np.float32)
+        Tn = len(r_ext)
+
+        with torch.no_grad():
+            h, hn = self.enc(obs), self.enc(nobs)
+            r_int_raw = self.icm.intrinsic(h, hn, a).numpy() if c.use_icm else np.zeros(Tn, np.float32)
+            din = self.disc_in(nobs[:, :2], spos)
+            logq = F.log_softmax(self.disc(din), -1)
+            r_div = (logq[torch.arange(Tn), z] + math.log(self.K)).numpy() if c.use_diayn else np.zeros(Tn, np.float32)
+            disc_acc = float((logq.argmax(-1) == z).float().mean()) if c.use_diayn else 0.0
+            last_state = torch.cat([self.enc(self.T(self.obs)), self.current_context()])
+            last_v = float(self.ac(last_state, self.zoh(self.z))[1])
+
+        context_loss = self._update_context(ctx_pairs, nobs)
+        bs = float(r_int_raw.std()) + 1e-6
+        self.int_std = bs if self.int_std is None else 0.9 * self.int_std + 0.1 * bs
+        r_int = r_int_raw / self.int_std
+        if c.use_count_novelty:
+            count_scale = float(r_count.std()) + 1e-6
+            self.count_std = count_scale if self.count_std is None else 0.9 * self.count_std + 0.1 * count_scale
+            r_int = r_int + c.count_novelty_coef * r_count / self.count_std
+
+        # --- reward composition (this is where the curiosity coefficient beta_t acts)
+        r_low = self._compose_low_reward(r_ext, r_int, r_div)
+        adv, ret = gae(r_low, v_old, low_done, last_v, c.gamma, c.lam)
+        adv_t, ret_t, zoh = self.T(adv), self.T(ret), F.one_hot(z, self.K).float()
+        adv_t = (adv_t - adv_t.mean()) / (adv_t.std() + 1e-8)
+
+        self._update_low(obs, nobs, ctx, a, z, zoh, old_logp, adv_t, ret_t, din)
+        if c.use_hier and len(H["obs"]) > 1:
+            self._update_high(B, H, r_ext, r_int, done, H["last_v"])
+
+        self.recent.append(dict(
+            obs=obs.clone(), ctx=ctx.clone(), z=z.clone(),
+            H_obs=torch.stack(H["h"]).detach() if H["h"] else None,
+        ))
+
+        # --- adaptive coordination
+        stats.update(icm=float(r_int_raw.mean()), count_novelty=float(r_count.mean()) if c.use_count_novelty else 0.0,
+                     disc_acc=disc_acc, context_loss=context_loss)
+        controller_state = torch.cat([h[-1].detach(), ctx[-1].detach()])
+        self._coordinate(stats, controller_state)
+        stats.update(beta=self.beta, unc=self.unc)
+        return stats
+
+    def _compose_low_reward(self, r_ext, r_int, r_div):
+        task_reward = self.cfg.low_ext_coef * r_ext if self.cfg.use_hier else r_ext
+        return task_reward + self.beta * r_int + self.cfg.diayn_coef * r_div
+
+    def _update_context(self, pairs, next_obs):
+        c = self.cfg
+        idx = np.arange(len(pairs))
+        losses = []
+        for _ in range(c.epochs):
+            self.rng.shuffle(idx)
+            for start in range(0, len(idx), c.minibatch):
+                m = torch.as_tensor(idx[start:start + c.minibatch])
+                context = self.env_context(pairs[m])
+                prediction = self.env_context.predict_next(context)
+                loss = F.mse_loss(prediction, next_obs[m])
+                self.opt_context.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(self.env_context.parameters(), 0.5)
+                self.opt_context.step()
+                losses.append(float(loss.detach()))
+        return float(np.mean(losses)) if losses else 0.0
+
+    def _update_low(self, obs, nobs, ctx, a, z, zoh, old_logp, adv, ret, din):
+        c = self.cfg
+        Tn, idx = len(obs), np.arange(len(obs))
+        for _ in range(c.epochs):
+            self.rng.shuffle(idx)
+            for s in range(0, Tn, c.minibatch):
+                m = torch.as_tensor(idx[s:s + c.minibatch])
+                h = self.enc(obs[m])
+                state = torch.cat([h, ctx[m].detach()], -1)
+                logits, v = self.ac(state, zoh[m]); d = Categorical(logits=logits)
+                ratio = (d.log_prob(a[m]) - old_logp[m]).exp()
+                pg = -torch.min(ratio * adv[m], ratio.clamp(1 - c.clip, 1 + c.clip) * adv[m]).mean()
+                loss = pg + 0.5 * F.mse_loss(v, ret[m]) - c.ent_coef * d.entropy().mean()
+                hn = self.enc(nobs[m])
+                if c.use_icm:
+                    inv = F.cross_entropy(self.icm.inverse(torch.cat([h, hn], -1)), a[m])
+                    fwd = F.mse_loss(self.icm.predict_next(h.detach(), a[m]), hn.detach())
+                    loss = loss + 0.2 * inv + fwd
+                if c.use_diayn:
+                    loss = loss + F.cross_entropy(self.disc(din[m]), z[m])
+                loss = loss + self._ewc_penalty(("enc", "ac"))
+                if self.replay is not None:
+                    loss = loss + c.replay_coef * self._replay_loss_low()
+                self.opt.zero_grad(); loss.backward()
+                nn.utils.clip_grad_norm_(list(self.enc.parameters()) + list(self.ac.parameters()), 0.5)
+                self.opt.step()
+
+    def _update_high(self, B, H, r_ext, r_int, done, last_v):
+        c = self.cfg
+        n_opt = len(H["obs"])
+        opt = np.array(B["opt"])
+        R, D = np.zeros(n_opt, np.float32), np.zeros(n_opt, np.float32)
+        for i in range(n_opt):
+            mk = opt == i
+            R[i] = r_ext[mk].sum() + self.beta * r_int[mk].sum()
+            D[i] = done[mk][-1]
+        v = np.array(H["v"], np.float32)
+        adv, ret = gae(R, v, D, last_v, 0.95, 0.9)
+        adv_t, ret_t = self.T(adv), self.T(ret)
+        adv_t = (adv_t - adv_t.mean()) / (adv_t.std() + 1e-8)
+        hh = torch.stack(H["h"]).detach()
+        z = self.T(H["z"], torch.long); old = self.T(H["logp"])
+        idx = np.arange(n_opt)
+        for _ in range(c.epochs):
+            self.rng.shuffle(idx)
+            for s in range(0, n_opt, 64):
+                m = torch.as_tensor(idx[s:s + 64])
+                logits, vv = self.high(hh[m]); d = Categorical(logits=logits)
+                ratio = (d.log_prob(z[m]) - old[m]).exp()
+                pg = -torch.min(ratio * adv_t[m], ratio.clamp(1 - c.clip, 1 + c.clip) * adv_t[m]).mean()
+                loss = pg + 0.5 * F.mse_loss(vv, ret_t[m]) - c.ent_coef * d.entropy().mean()
+                loss = loss + self._ewc_penalty(("high",))
+                if self.replay is not None and self.replay["Hobs"] is not None:
+                    j = torch.randint(0, len(self.replay["Hobs"]), (32,))
+                    lg, _ = self.high(self.replay["Hobs"][j].detach())
+                    loss = loss + c.replay_coef * F.kl_div(F.log_softmax(lg, -1), self.replay["Hprobs"][j], reduction="batchmean")
+                self.opt_high.zero_grad(); loss.backward()
+                nn.utils.clip_grad_norm_(self.high.parameters(), 0.5); self.opt_high.step()
+
+    # ------------------------------------------------- adaptive curiosity control
+    def _coordinate(self, st, state):
+        c = self.cfg
+        if not c.adaptive:
+            return
+        self.icm_ema = st["icm"] if self.icm_ema is None else 0.95 * self.icm_ema + 0.05 * st["icm"]
+        d_succ, d_acc = st["succ"] - self.prev_succ, st["disc_acc"] - self.prev_acc
+        rm = d_succ + st["new_cells"] + 0.5 * d_acc          # meta-reward = learning progress
+        st["meta_reward"] = rm
+        if self.prev is not None:                            # REINFORCE on the previous decision
+            f0, u0, scale0, b0 = self.prev
+            mu, std = self.ctrl(f0)
+            logp = Normal(mu, std * scale0).log_prob(u0)
+            adv = float(np.clip(rm - self.baseline, -1, 1))
+            loss = -adv * logp
+            self.opt_ctrl.zero_grad(); loss.backward(); self.opt_ctrl.step()
+            self.baseline = 0.9 * self.baseline + 0.1 * rm
+            if c.use_mcmc:
+                self.post.add(b0 / c.beta_max, rm)
+        self.change_flag *= 0.8
+        features = self.T([
+            min(st["icm"] / (self.icm_ema + 1e-8), 3) / 3,
+            float(np.clip(d_succ, -1, 1)), st["disc_acc"], d_acc,
+            self.change_flag, min(st["new_cells"] * 3, 1.0),
+            min(st["count_novelty"], 1.0),
+        ])
+        feat = torch.cat([state.detach(), features])
+        scale = 1.0
+        if c.use_mcmc:
+            self.unc = self.post.uncertainty()
+            scale = 1 + 2 * self.unc
+        with torch.no_grad():
+            mu, std = self.ctrl(feat)
+            u = Normal(mu, std * scale).sample()
+        self.beta = float(c.beta_max * torch.sigmoid(u))
+        self.prev = (feat, u, scale, self.beta)
+        self.prev_succ, self.prev_acc = st["succ"], st["disc_acc"]
+
+    # -------------------------------------------------------- continual learning
+    def _policy_params(self):
+        return {f"{n}.{k}": p for n, m in [("enc", self.enc), ("ac", self.ac), ("high", self.high)]
+                for k, p in m.named_parameters()}
+
+    def _ewc_penalty(self, modules):
+        if not self.ewc:
+            return 0.0
+        params, pen = self._policy_params(), 0.0
+        for fisher, star in self.ewc:
+            for k, p in params.items():
+                if k.split(".", 1)[0] not in modules:
+                    continue
+                pen = pen + (fisher[k] * (p - star[k]) ** 2).sum()
+        return 0.5 * self.cfg.ewc_lambda * pen
+
+    def _replay_loss_low(self):
+        j = torch.randint(0, len(self.replay["obs"]), (128,))
+        state = torch.cat([
+            self.enc(self.replay["obs"][j]),
+            self.replay["ctx"][j],
+        ], -1)
+        logits, _ = self.ac(state, self.replay["zoh"][j])
+        return F.kl_div(F.log_softmax(logits, -1), self.replay["probs"][j], reduction="batchmean")
+
+    def _on_detected_change(self):
+        self.change_flag = 1.0
+        if self.cfg.continual == "none" or not self.recent:
+            return
+        obs = torch.cat([r["obs"] for r in self.recent])
+        ctx = torch.cat([r["ctx"] for r in self.recent])
+        z = torch.cat([r["z"] for r in self.recent])
+        Hs = [r["H_obs"] for r in self.recent if r["H_obs"] is not None]
+        Hobs = torch.cat(Hs) if Hs else None
+        if self.cfg.continual == "ewc":
+            self._consolidate(obs, z, ctx, Hobs)
+        elif self.cfg.continual == "replay":
+            j = torch.randperm(len(obs))[:3000]; obs, z = obs[j], z[j]
+            ctx = ctx[j]
+            with torch.no_grad():
+                state = torch.cat([self.enc(obs), ctx], -1)
+                probs = F.softmax(self.ac(state, F.one_hot(z, self.K).float())[0], -1)
+                Hp = F.softmax(self.high(Hobs)[0], -1) if Hobs is not None else None
+            self.replay = dict(
+                obs=obs, ctx=ctx, zoh=F.one_hot(z, self.K).float(),
+                probs=probs, Hobs=Hobs, Hprobs=Hp,
+            )
+
+    def _consolidate(self, obs, z, ctx, Hobs, n=200):
+        params = self._policy_params()
+        fisher = {k: torch.zeros_like(p) for k, p in params.items()}
+        for i in torch.randint(0, len(obs), (n,)).tolist():
+            self.enc.zero_grad(); self.ac.zero_grad(); self.high.zero_grad()
+            state = torch.cat([self.enc(obs[i]), ctx[i]], -1)
+            lg, _ = self.ac(state, F.one_hot(z[i], self.K).float())
+            d = Categorical(logits=lg); d.log_prob(d.sample()).backward()
+            if Hobs is not None and self.cfg.use_hier:
+                lh, _ = self.high(Hobs[i % len(Hobs)].detach())
+                dh = Categorical(logits=lh); dh.log_prob(dh.sample()).backward()
+            for k, p in params.items():
+                if p.grad is not None:
+                    fisher[k] += p.grad.detach() ** 2 / n
+        mx = max(f.max() for f in fisher.values()) + 1e-12
+        fisher = {k: f / mx for k, f in fisher.items()}
+        self.ewc.append((fisher, {k: p.detach().clone() for k, p in params.items()}))
+        if len(self.ewc) > self.ewc_max_terms:
+            self.ewc.pop(0)
+        for m in (self.enc, self.ac, self.high):
+            m.zero_grad()
+
+    # ---------------------------------------------------------------------- io
+    def state_dict(self):
+        return {
+            n: getattr(self, n).state_dict()
+            for n in ["enc", "env_context", "ac", "high", "icm", "disc", "clf", "ctrl"]
+        }
+
+    def load_state_dict(self, sd):
+        required = {"enc", "env_context", "ac", "high", "icm", "disc", "clf", "ctrl"}
+        missing = required - set(sd)
+        if missing:
+            raise ValueError(f"Checkpoint is missing required model states: {sorted(missing)}")
+        for n in required:
+            getattr(self, n).load_state_dict(sd[n])
