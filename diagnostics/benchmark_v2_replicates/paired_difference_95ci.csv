@@ -1,0 +1,2 @@
+contrast,n_paired_seeds,mean_difference,median_difference,sample_sd_difference,confidence_level,ci_low,ci_high,interval_method
+recurrent_ppo - ppo,10,0.156,0.13999999999999999,0.09743373816770727,0.95,0.08630010252719307,0.22569989747280694,paired Student t interval across seed-level differences

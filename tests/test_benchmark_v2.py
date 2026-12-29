@@ -1,8 +1,15 @@
 import unittest
 from collections import Counter
+import tempfile
 
 from benchmark_v2 import _V2EpisodeStream
 from benchmark_v2_followup import ScriptedExplorer
+from benchmark_v2_replicates import (
+    _checkpoint_payload,
+    _load_checkpoint,
+    _new_run,
+    _save_checkpoint,
+)
 from env import (
     GridWorld,
     GridWorldV2,
@@ -69,6 +76,27 @@ class BenchmarkV2Tests(unittest.TestCase):
         self.assertIn(action, range(env.N_ACTIONS))
         self.assertFalse(hasattr(explorer, "goal"))
         self.assertFalse(hasattr(explorer, "env"))
+
+    def test_training_checkpoint_round_trips_policy_environment_and_stream(self):
+        for method in ("ppo", "recurrent_ppo"):
+            agent, env, stream, train_seeds = _new_run(method, 3)
+            observation = stream.policy_env.reset()
+            agent.start_episode(observation)
+            payload = _checkpoint_payload(
+                method, 3, agent, env, stream, train_seeds, None
+            )
+            with tempfile.TemporaryDirectory() as directory:
+                checkpoint = f"{directory}\\checkpoint.pt"
+                _save_checkpoint(checkpoint, payload)
+                restored_agent, restored_env, restored_stream, _, _ = (
+                    _load_checkpoint(checkpoint, method, 3)
+                )
+
+            self.assertEqual(restored_agent.total_steps, agent.total_steps)
+            self.assertEqual(restored_env.layout_seed, env.layout_seed)
+            self.assertEqual(restored_stream._index, stream._index)
+            self.assertEqual(restored_stream._has_reset, stream._has_reset)
+            self.assertTrue((restored_agent.obs == agent.obs).all())
 
 
 if __name__ == "__main__":

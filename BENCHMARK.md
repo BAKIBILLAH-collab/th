@@ -89,6 +89,49 @@ recurrent PPO. Per-seed metrics, rollout-level successes, pre-normalization
 advantage standard deviations, entropy, layout usage, and complete split
 distributions are in `diagnostics/benchmark_v2/`.
 
+#### V2 ten-seed 1M-step replication
+
+Seven additional seeds (3–9) extended both methods to 1,000,000 environment
+steps, using the same per-seed TRAIN layout order across methods and a new
+layout every training episode. Seeds 0–2 are the previously reported 1M-step
+runs. Each final score is the mean over 100 sampled-action episodes on
+VALIDATION layouts. No TEST layouts were generated, inspected, or used.
+
+| Seed | Plain PPO | Recurrent PPO (GRU) | Paired difference |
+|---:|---:|---:|---:|
+| 0 | 22% | 53% | +31 pp |
+| 1 | 26% | 41% | +15 pp |
+| 2 | 18% | 30% | +12 pp |
+| 3 | 12% | 39% | +27 pp |
+| 4 | 14% | 18% | +4 pp |
+| 5 | 11% | 24% | +13 pp |
+| 6 | 18% | 42% | +24 pp |
+| 7 | 7% | 27% | +20 pp |
+| 8 | 21% | 23% | +2 pp |
+| 9 | 20% | 28% | +8 pp |
+| **Mean** | **16.9%** | **32.5%** | **+15.6 pp** |
+| **Median** | **18.0%** | **29.0%** | **+14.0 pp** |
+| **Sample SD** | **5.80 pp** | **10.82 pp** | **9.74 pp** |
+
+The paired recurrent-minus-plain difference is +15.6 percentage points, with
+a 95% paired Student-t confidence interval of **[+8.63, +22.57] pp** across
+the ten seed-level differences. This supports a recurrent-PPO advantage on
+this V2 protocol, but does not establish that the full adaptive hierarchical
+model is better or identify memory as the cause. The full model also contains
+a bounded GRU context encoder over the most recent 16 observation/action
+pairs, producing a 32-dimensional representation trained by next-observation
+prediction and provided to its policy/controller modules. A fair memory
+comparison should hold layouts, seeds, training budget, optimization, and
+other model components fixed, comparing memory-on/off controls (including
+the full model) rather than attributing a difference between the overall
+systems to recurrence alone.
+
+Per-seed scores, summaries, and the paired interval are saved in
+`diagnostics/benchmark_v2_replicates/all10_per_seed_validation.csv`,
+`all10_summary.csv`, and `paired_difference_95ci.csv`. Per-checkpoint
+validation and rollout logs for seeds 3–9 are in their method/seed folders.
+Training checkpoints are retained locally to support resume.
+
 #### Calibration attempts
 
 These candidate runs are retained to make the one-time tuning history
