@@ -2,6 +2,7 @@ import unittest
 from collections import Counter
 
 from benchmark_v2 import _V2EpisodeStream
+from benchmark_v2_followup import ScriptedExplorer
 from env import (
     GridWorld,
     GridWorldV2,
@@ -57,6 +58,17 @@ class BenchmarkV2Tests(unittest.TestCase):
             self.assertEqual(env.obs_dim, 52)
             self.assertIn(env.start, env.free_cells())
             self.assertIn(env.goal, env.free_cells())
+
+    def test_scripted_explorer_uses_only_observation_and_returns_valid_action(self):
+        env = GridWorldV2(seed=VALIDATION_SEEDS[0], split="validation")
+        observation = env.reset()
+        explorer = ScriptedExplorer(seed=5)
+
+        action = explorer.act(observation)
+
+        self.assertIn(action, range(env.N_ACTIONS))
+        self.assertFalse(hasattr(explorer, "goal"))
+        self.assertFalse(hasattr(explorer, "env"))
 
 
 if __name__ == "__main__":
