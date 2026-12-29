@@ -59,10 +59,13 @@ class Stage1Tests(unittest.TestCase):
             "z": [0, 1],
             "logp": high_logp.tolist(),
             "v": high_values.tolist(),
+            "terminated": [False, False],
+            "episode_end": [False, False],
+            "bootstrap_v": [None, None],
         }
         agent._update_high(
             {"opt": [0, 1]}, high_rollout, np.array([1.0, 0.0]),
-            np.zeros(2, np.float32), np.zeros(2, np.float32), 0.0,
+            np.zeros(2, np.float32), 0.0,
         )
 
         self.assertIn(("enc", "ac"), calls)
@@ -95,7 +98,7 @@ class Stage1Tests(unittest.TestCase):
             agent._update_high(
                 batch, rollout, np.asarray(batch["r"], np.float32),
                 np.zeros(len(batch["r"]), np.float32),
-                np.asarray(batch["done"], np.float32), rollout["last_v"],
+                rollout["last_v"],
             )
         finally:
             hook.remove()

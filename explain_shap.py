@@ -44,7 +44,7 @@ def main(run, out):
                 next_obs, _, d, info = e.step(action)
                 agent.observe_context_transition(o, action)
                 o = next_obs
-                X.append(o); y.append(info["scenario"])
+                X.append(o); y.append(e.scenario())
                 if d: break
     X = torch.tensor(np.array(X)); y = np.array(y)
     fit_analysis_classifier(agent, X, y)

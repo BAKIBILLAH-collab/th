@@ -97,7 +97,9 @@ class Stage3Tests(unittest.TestCase):
     def test_context_encoder_trains_from_next_observation_prediction(self):
         env = GridWorld(max_steps=4)
         agent = Agent(
-            Config.from_preset("ppo", n_steps=2, epochs=1, minibatch=2, h_dim=8),
+            Config.from_preset(
+                "ppo", context_dim=32, n_steps=2, epochs=1, minibatch=2, h_dim=8
+            ),
             env.obs_dim,
             env.N_ACTIONS,
             env.N_SCENARIOS,
@@ -137,7 +139,9 @@ class Stage3Tests(unittest.TestCase):
 
     def test_policy_update_does_not_train_context_encoder(self):
         env = GridWorld()
-        cfg = Config.from_preset("ppo", h_dim=8, epochs=1, minibatch=2)
+        cfg = Config.from_preset(
+            "ppo", context_dim=32, h_dim=8, epochs=1, minibatch=2
+        )
         agent = Agent(cfg, env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=5)
         observations = agent.T(np.stack([env.reset(), env.reset()]))
         actions = agent.T([0, 1], torch.long)
@@ -158,6 +162,39 @@ class Stage3Tests(unittest.TestCase):
 
         for before, after in zip(context_before, agent.env_context.parameters()):
             torch.testing.assert_close(after, before, rtol=0, atol=0)
+
+    def test_context_input_ablation_preserves_full_model_initialization(self):
+        env = GridWorld()
+        common = {
+            "context_dim": 32,
+            "h_dim": 16,
+            "n_skills": 3,
+        }
+        torch.manual_seed(31)
+        context_on = Agent(
+            Config.from_preset("full", **common, use_context_input=True),
+            env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=31,
+        )
+        torch.manual_seed(31)
+        context_off = Agent(
+            Config.from_preset("full", **common, use_context_input=False),
+            env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=31,
+        )
+
+        self.assertIsNotNone(context_off.env_context)
+        self.assertEqual(context_off.current_context().shape, (32,))
+        torch.testing.assert_close(
+            context_off.current_context(), torch.zeros(32), rtol=0, atol=0
+        )
+        for name in ("enc", "ac", "high", "icm", "disc", "ctrl", "env_context"):
+            on_state = getattr(context_on, name).state_dict()
+            off_state = getattr(context_off, name).state_dict()
+            self.assertEqual(on_state.keys(), off_state.keys())
+            for key in on_state:
+                torch.testing.assert_close(
+                    on_state[key], off_state[key], rtol=0, atol=0,
+                    msg=f"{name}.{key} differs at initialization",
+                )
 
 
 if __name__ == "__main__":

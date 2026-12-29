@@ -1,0 +1,17 @@
+split,direction,count,share
+train,E,25,0.125
+train,NE,25,0.125
+train,N,25,0.125
+train,NW,25,0.125
+train,W,25,0.125
+train,SW,25,0.125
+train,S,25,0.125
+train,SE,25,0.125
+validation,E,6,0.12
+validation,NE,6,0.12
+validation,N,6,0.12
+validation,NW,6,0.12
+validation,W,6,0.12
+validation,SW,6,0.12
+validation,S,7,0.14
+validation,SE,7,0.14

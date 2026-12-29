@@ -1,0 +1,7 @@
+method,seed,steps,final_100_train_success
+ppo,0,200000,0.23
+ppo,1,200000,0.19
+ppo,2,200000,0.3
+recurrent_ppo,0,200000,0.1
+recurrent_ppo,1,200000,0.33
+recurrent_ppo,2,200000,0.25
