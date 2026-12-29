@@ -163,6 +163,39 @@ class Stage3Tests(unittest.TestCase):
         for before, after in zip(context_before, agent.env_context.parameters()):
             torch.testing.assert_close(after, before, rtol=0, atol=0)
 
+    def test_context_input_ablation_preserves_full_model_initialization(self):
+        env = GridWorld()
+        common = {
+            "context_dim": 32,
+            "h_dim": 16,
+            "n_skills": 3,
+        }
+        torch.manual_seed(31)
+        context_on = Agent(
+            Config.from_preset("full", **common, use_context_input=True),
+            env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=31,
+        )
+        torch.manual_seed(31)
+        context_off = Agent(
+            Config.from_preset("full", **common, use_context_input=False),
+            env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=31,
+        )
+
+        self.assertIsNotNone(context_off.env_context)
+        self.assertEqual(context_off.current_context().shape, (32,))
+        torch.testing.assert_close(
+            context_off.current_context(), torch.zeros(32), rtol=0, atol=0
+        )
+        for name in ("enc", "ac", "high", "icm", "disc", "ctrl", "env_context"):
+            on_state = getattr(context_on, name).state_dict()
+            off_state = getattr(context_off, name).state_dict()
+            self.assertEqual(on_state.keys(), off_state.keys())
+            for key in on_state:
+                torch.testing.assert_close(
+                    on_state[key], off_state[key], rtol=0, atol=0,
+                    msg=f"{name}.{key} differs at initialization",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,6 +52,7 @@ class Config:
     option_len: int = 10
     h_dim: int = 64
     context_dim: int = 32
+    use_context_input: bool = True
     n_steps: int = 512                # min rollout length per update
     epochs: int = 4
     minibatch: int = 128
@@ -211,7 +212,7 @@ class Agent:
         return pairs
 
     def current_context(self):
-        if self.env_context is None:
+        if self.env_context is None or not self.cfg.use_context_input:
             return torch.zeros(self.cfg.context_dim)
         if not self.context_history:
             return torch.zeros(self.cfg.context_dim)

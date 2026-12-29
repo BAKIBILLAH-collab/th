@@ -46,3 +46,10 @@
 - **Why:** Expand the v2 PPO comparison from three to ten seeds while preserving resumability and measuring the recurrent-minus-plain difference on matched seed IDs.
 - **Results:** Plain PPO VALIDATION success was 16.9% mean, 18.0% median, and 5.80 pp sample SD; recurrent PPO was 32.5%, 29.0%, and 10.82 pp. The paired mean difference was +15.6 pp (95% paired Student-t CI: +8.63 to +22.57 pp). These results do not isolate recurrence as the cause or establish full-model performance.
 - **Validation:** `python -m unittest discover -s tests -v` — 34 tests passed. `py_compile` and `git diff --check` passed. All 14 new method/seed runs reached 1,000,000 steps and logged ten 100-episode VALIDATION checkpoints each. V1/v2 settings were unchanged; no Stage 4 work or TEST-layout use occurred.
+
+## 2026-12-30 — V2 full-model context-input ablation runner
+
+- **What:** Added a resumable v2 runner comparing the full model with its learned 32-D context supplied to policy/controller inputs versus zeroed context inputs. Both arms retain identical full-model modules, self-supervised context training, hyperparameters, initialization per seed, and TRAIN layout order. The runner checkpoints every 100,000 steps, evaluates sampled policies on VALIDATION only, and writes per-rollout/checkpoint logs plus paired summaries to a new output folder.
+- **Why:** Isolate whether consuming the inferred context representation helps the full model, while controlling for architecture, auxiliary encoder training, and seed-specific layout stream.
+- **Timing:** A 5,000-step-per-arm timing run with 100 VALIDATION episodes per arm took 35.0 seconds context-on (20.2 s training, 11.9 s validation) and 19.9 seconds context-off (14.6 s training, 5.2 s validation). Estimated total for six 1M-step runs and 60 checkpoint validations: 5.95 hours. The requested full comparison was not started.
+- **Validation:** `python -m unittest discover -s tests -v` — 38 tests passed; Python compilation and `git diff --check` passed. The timing run completed both arms at exactly 5,000 steps. No benchmark parameters were changed and no TEST layouts were used.
