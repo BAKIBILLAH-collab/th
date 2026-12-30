@@ -53,3 +53,9 @@
 - **Why:** Isolate whether consuming the inferred context representation helps the full model, while controlling for architecture, auxiliary encoder training, and seed-specific layout stream.
 - **Timing:** A 5,000-step-per-arm timing run with 100 VALIDATION episodes per arm took 35.0 seconds context-on (20.2 s training, 11.9 s validation) and 19.9 seconds context-off (14.6 s training, 5.2 s validation). Estimated total for six 1M-step runs and 60 checkpoint validations: 5.95 hours. The requested full comparison was not started.
 - **Validation:** `python -m unittest discover -s tests -v` — 38 tests passed; Python compilation and `git diff --check` passed. The timing run completed both arms at exactly 5,000 steps. No benchmark parameters were changed and no TEST layouts were used.
+
+## 2026-12-30 — V2 full-model component ablations
+
+- **What:** Added a resumable 500,000-step comparison of context-off full-model runs with EWC disabled and with hierarchy/DIAYN skills disabled. The runner reuses the v2 TRAIN stream and VALIDATION-only evaluation, checkpoints every 100,000 steps, and compares per-seed scores against the saved context-on/off 500,000-step checkpoints. Made flat-policy validation and EWC consolidation safe when no high-level policy exists.
+- **Why:** Isolate EWC and hierarchical skill contributions while keeping context input off in both new arms and preserving the frozen v2 benchmark.
+- **Validation:** `python -m unittest discover -s tests -v` — 41 tests passed; Python compilation and `git diff --check` passed. The run command is provided separately; no new training was started and no TEST layouts were used.

@@ -648,7 +648,10 @@ class Agent:
         params = self._policy_params()
         fisher = {k: torch.zeros_like(p) for k, p in params.items()}
         for i in torch.randint(0, len(obs), (n,)).tolist():
-            self.enc.zero_grad(); self.ac.zero_grad(); self.high.zero_grad()
+            self.enc.zero_grad()
+            self.ac.zero_grad()
+            if self.high is not None:
+                self.high.zero_grad()
             state = torch.cat([self.enc(obs[i]), ctx[i]], -1)
             lg, _ = self.ac(state, F.one_hot(z[i], self.K).float())
             d = Categorical(logits=lg); d.log_prob(d.sample()).backward()
