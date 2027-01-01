@@ -268,6 +268,8 @@ class Agent:
         self.last_discriminator_loss = 0.0
         self.last_policy_loss = 0.0
         self.last_value_loss = 0.0
+        self.last_clip_fraction = 0.0
+        self.last_explained_variance = 0.0
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -842,6 +844,8 @@ class Agent:
                      discriminator_loss=float(self.last_discriminator_loss),
                      ppo_policy_loss=float(self.last_policy_loss),
                      ppo_value_loss=float(self.last_value_loss),
+                     clip_fraction=float(self.last_clip_fraction),
+                     explained_variance=float(self.last_explained_variance),
                      skill_counts=self._skill_counts(),
                      skill_competence={
                          str(k): float(v["competence"])
@@ -901,6 +905,7 @@ class Agent:
         entropy_values = []
         policy_loss_values = []
         value_loss_values = []
+        clip_fractions = []
         for _ in range(c.epochs):
             self.rng.shuffle(idx)
             for s in range(0, Tn, c.minibatch):
@@ -912,6 +917,9 @@ class Agent:
                 state = torch.cat([h, ctx[m].detach()], -1)
                 logits, v = self.ac(state, zoh[m]); d = Categorical(logits=logits)
                 ratio = (d.log_prob(a[m]) - old_logp[m]).exp()
+                clip_fractions.append(float(
+                    ((ratio.detach() - 1.0).abs() > c.clip).float().mean()
+                ))
                 kl_values.append(float(
                     (old_logp[m] - d.log_prob(a[m])).mean().detach()
                 ))
@@ -965,6 +973,27 @@ class Agent:
         self.last_value_loss = (
             float(np.mean(value_loss_values)) if value_loss_values else 0.0
         )
+        self.last_clip_fraction = (
+            float(np.mean(clip_fractions)) if clip_fractions else 0.0
+        )
+        with torch.no_grad():
+            final_logits, final_values = self.ac(
+                torch.cat([
+                    self._encode_observations(
+                        obs,
+                        memory_sequences,
+                    ),
+                    ctx.detach(),
+                ], -1),
+                zoh,
+            )
+            predicted = final_values.detach().cpu().numpy()
+            target = ret.detach().cpu().numpy()
+            variance = float(np.var(target))
+            self.last_explained_variance = (
+                1.0 - float(np.var(target - predicted)) / variance
+                if variance > 1e-12 else 0.0
+            )
         return (
             float(np.mean(kl_values)) if kl_values else 0.0,
             float(np.mean(entropy_values)) if entropy_values else 0.0,

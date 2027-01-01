@@ -95,8 +95,11 @@ RUN_OVERRIDES = {
         "use_hier": True,
         "adaptive": False,
         "continual": "none",
+        "use_count_novelty": False,
         "beta_fixed": 0.01,
-        "curiosity_schedule": "fixed",
+        "curiosity_schedule": "linear_anneal",
+        "curiosity_anneal_steps": 500000,
+        "beta_floor": 0.0,
         "icm_representation": "isolated",
         "use_competence_curriculum": False,
     },
@@ -111,8 +114,11 @@ RUN_OVERRIDES = {
         "use_hier": True,
         "adaptive": False,
         "continual": "none",
+        "use_count_novelty": False,
         "beta_fixed": 0.01,
-        "curiosity_schedule": "fixed",
+        "curiosity_schedule": "linear_anneal",
+        "curiosity_anneal_steps": 500000,
+        "beta_floor": 0.0,
         "icm_representation": "isolated",
         "use_competence_curriculum": True,
         "curriculum_epsilon": 0.1,
@@ -128,6 +134,7 @@ RUN_OVERRIDES = {
         "use_hier": True,
         "adaptive": False,
         "continual": "none",
+        "use_count_novelty": False,
         "beta_fixed": 0.01,
         "curiosity_schedule": "fixed",
         "icm_representation": "isolated",
@@ -145,6 +152,7 @@ RUN_OVERRIDES = {
         "use_hier": True,
         "adaptive": False,
         "continual": "ewc",
+        "use_count_novelty": False,
         "beta_fixed": 0.01,
         "curiosity_schedule": "fixed",
         "icm_representation": "isolated",
@@ -162,6 +170,7 @@ RUN_OVERRIDES = {
         "use_hier": True,
         "adaptive": False,
         "continual": "replay",
+        "use_count_novelty": False,
         "beta_fixed": 0.01,
         "curiosity_schedule": "fixed",
         "icm_representation": "isolated",
@@ -179,6 +188,7 @@ RUN_OVERRIDES = {
         "use_hier": True,
         "adaptive": False,
         "continual": "ewc",
+        "use_count_novelty": False,
         "use_replay": True,
         "beta_fixed": 0.01,
         "curiosity_schedule": "fixed",
@@ -417,9 +427,11 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
     previous_reward = agent.previous_reward
     previous_status = agent.previous_status
     successes, returns, entropies = [], [], []
+    per_layout_success = {}
     try:
         for seed in validation_seeds:
             env = GridWorldV2(seed=seed, split="validation")
+            layout_successes = []
             if agent.cfg.use_rl2_memory:
                 agent.rl2_history.clear()
                 agent.previous_action = 0
@@ -510,6 +522,7 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                         break
                     if agent.cfg.use_hier and option_steps >= agent.cfg.option_len:
                         need_skill = True
+            per_layout_success[str(seed)] = float(np.mean(layout_successes))
         expected = len(validation_seeds) * episodes_per_layout
         if len(successes) != expected:
             raise RuntimeError(
@@ -530,6 +543,7 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
         "validation_return": float(np.mean(returns)),
         "validation_entropy": float(np.mean(entropies)),
         "validation_episodes": len(successes),
+        "validation_per_layout_success": json.dumps(per_layout_success),
     }
 
 
@@ -705,6 +719,9 @@ def _checkpoint_row(agent, method, seed, train_seconds, eval_seconds):
         "seed": seed,
         "steps": agent.total_steps,
         "final_100_train_success": float(np.mean([episode[0] for episode in recent])),
+        "final_100_train_return": float(
+            np.mean([episode[1] for episode in recent])
+        ),
         "train_seconds_since_start": train_seconds,
         "validation_seconds_since_start": eval_seconds,
         "raw_icm_prediction_error": last_stats.get(
@@ -735,6 +752,8 @@ def _checkpoint_row(agent, method, seed, train_seconds, eval_seconds):
         "policy_entropy": last_stats.get("low_policy_entropy", 0.0),
         "ppo_policy_loss": last_stats.get("ppo_policy_loss", 0.0),
         "ppo_value_loss": last_stats.get("ppo_value_loss", 0.0),
+        "clip_fraction": last_stats.get("clip_fraction", 0.0),
+        "explained_variance": last_stats.get("explained_variance", 0.0),
         "discriminator_loss": last_stats.get(
             "discriminator_loss", 0.0
         ),

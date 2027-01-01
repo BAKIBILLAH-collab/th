@@ -348,6 +348,46 @@ class PPOTrainedMemoryV2Tests(unittest.TestCase):
             for seed in (0, 1, 2)
         ))
 
+    def test_h0_reproduces_standalone_r0_forward_and_initialization(self):
+        _set_seed(0)
+        baseline = RecurrentPPO(52, 4, 0)
+        h0, _, _, _ = _new_run("H0", 0)
+        sequence = np.zeros((16, 52), dtype=np.float32)
+
+        torch.testing.assert_close(
+            h0.enc.gru.state_dict()["weight_ih_l0"],
+            baseline.model.gru.state_dict()["weight_ih_l0"],
+            rtol=0,
+            atol=0,
+        )
+        torch.testing.assert_close(
+            h0.ac.pi.weight,
+            baseline.model.pi.weight,
+            rtol=0,
+            atol=0,
+        )
+        torch.testing.assert_close(
+            h0.ac.v.weight,
+            baseline.model.v.weight,
+            rtol=0,
+            atol=0,
+        )
+        memory_sequence = h0._r0_window(h0.r0_history, sequence[-1])
+        h0_state = h0._encode_observations(
+            h0.T(sequence[-1]), memory_sequence
+        )
+        with torch.no_grad():
+            baseline_logits, baseline_value = baseline.model(
+                torch.as_tensor(sequence).unsqueeze(0)
+            )
+            h0_logits, h0_value = h0.ac(h0_state, h0.zoh(0))
+        torch.testing.assert_close(
+            h0_logits, baseline_logits[0], rtol=1e-6, atol=1e-6
+        )
+        torch.testing.assert_close(
+            h0_value, baseline_value[0], rtol=1e-6, atol=1e-6
+        )
+
     def test_integrated_h_configs_use_r0_backbone_and_disable_rl2(self):
         for method in ("H0", "H1_fixed", "H1_annealed", "H2", "H3",
                        "H4_none", "H4_ewc", "H4_replay", "H4_both"):
@@ -369,9 +409,13 @@ class PPOTrainedMemoryV2Tests(unittest.TestCase):
         self.assertTrue(h2.cfg.use_diayn)
         self.assertTrue(h2.cfg.use_hier)
         self.assertFalse(h2.cfg.use_competence_curriculum)
+        self.assertFalse(h2.cfg.use_count_novelty)
+        self.assertEqual(h2.cfg.curiosity_schedule, "linear_anneal")
 
         h3, _, _, _ = _new_run("H3", 14)
         self.assertTrue(h3.cfg.use_competence_curriculum)
+        self.assertFalse(h3.cfg.use_count_novelty)
+        self.assertEqual(h3.cfg.curiosity_schedule, "linear_anneal")
 
         h4_ewc, _, _, _ = _new_run("H4_ewc", 14)
         h4_replay, _, _, _ = _new_run("H4_replay", 14)

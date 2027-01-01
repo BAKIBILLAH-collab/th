@@ -102,6 +102,8 @@ class RecurrentPPO:
         self.last_value_loss = 0.0
         self.last_approx_kl = 0.0
         self.last_episode_length = 0.0
+        self.last_clip_fraction = 0.0
+        self.last_explained_variance = 0.0
 
     def _window(self, history, obs):
         sequence = np.zeros((16, self.obs_dim), dtype=np.float32)
@@ -212,6 +214,7 @@ class RecurrentPPO:
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
         indices = np.arange(len(actions))
         policy_losses, value_losses, kl_values = [], [], []
+        clip_fractions = []
         for _ in range(self.epochs):
             self.rng.shuffle(indices)
             for start in range(0, len(indices), self.minibatch):
@@ -219,6 +222,9 @@ class RecurrentPPO:
                 logits, values = self.model(states[idx])
                 distribution = Categorical(logits=logits)
                 ratio = (distribution.log_prob(actions[idx]) - old_logps[idx]).exp()
+                clip_fractions.append(float(
+                    ((ratio.detach() - 1.0).abs() > self.clip).float().mean()
+                ))
                 kl_values.append(float(
                     (old_logps[idx] - distribution.log_prob(actions[idx])).mean().detach()
                 ))
@@ -251,6 +257,18 @@ class RecurrentPPO:
         self.last_approx_kl = (
             float(np.mean(kl_values)) if kl_values else 0.0
         )
+        self.last_clip_fraction = (
+            float(np.mean(clip_fractions)) if clip_fractions else 0.0
+        )
+        with torch.no_grad():
+            _, predicted_values = self.model(states)
+            predicted = predicted_values.detach().cpu().numpy()
+            target = returns.detach().cpu().numpy()
+            variance = float(np.var(target))
+            self.last_explained_variance = (
+                1.0 - float(np.var(target - predicted)) / variance
+                if variance > 1e-12 else 0.0
+            )
         return float(np.mean(batch["entropies"]))
 
 

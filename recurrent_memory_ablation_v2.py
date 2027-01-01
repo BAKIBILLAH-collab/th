@@ -6,6 +6,7 @@ import tempfile
 import time
 import csv
 import random
+import json
 import numpy as np
 import torch
 from torch.distributions import Categorical
@@ -119,9 +120,11 @@ def _evaluate_recurrent_ppo(agent, episodes_per_layout=2,
     agent_rng = agent.rng.get_state()
     history = list(agent.history)
     success, returns = [], []
+    per_layout = {}
     try:
         for layout_seed in validation_seeds:
             env = GridWorldV2(seed=layout_seed, split="validation")
+            layout_successes = []
             for _ in range(episodes_per_layout):
                 obs = env.reset()
                 agent.history.clear()
@@ -141,11 +144,14 @@ def _evaluate_recurrent_ppo(agent, episodes_per_layout=2,
                     if done:
                         success.append(float(info["success"]))
                         returns.append(float(episode_return))
+                        layout_successes.append(float(info["success"]))
                         break
+            per_layout[str(layout_seed)] = float(np.mean(layout_successes))
         return {
             "validation_success": float(np.mean(success)),
             "validation_return": float(np.mean(returns)),
             "validation_episodes": len(success),
+            "validation_per_layout_success": json.dumps(per_layout),
         }
     finally:
         random.setstate(python_rng)
@@ -270,6 +276,8 @@ def _train_r0(seed, out_dir, budget=BUDGET,
             "ppo_policy_loss": agent.last_policy_loss,
             "ppo_value_loss": agent.last_value_loss,
             "approx_kl": agent.last_approx_kl,
+            "clip_fraction": agent.last_clip_fraction,
+            "explained_variance": agent.last_explained_variance,
             "episode_length": (
                 float(batch["episode_length"])
                 if "episode_length" in batch else 0.0
