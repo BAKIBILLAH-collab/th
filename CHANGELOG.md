@@ -73,3 +73,9 @@
 - **Why:** Build the recurrent memory backbone incrementally while keeping observation-only memory, the self-supervised context encoder, recurrent PPO, feedforward PPO, ICM, DIAYN/options, and continual adaptation as independently testable controls.
 - **Validation:** `python -m unittest discover -s tests -v` — 51 tests passed. The 5,000-step RL2 smoke run plus one 100-episode VALIDATION pass took 64.5 seconds (35.4 seconds training, 24.4 seconds validation); estimated runtime for three 500,000-step seeds and 15 checkpoint validations is 3.06 hours. Python compilation and `git diff --check` passed. No TEST layouts were used.
 - **Scope:** E3B is not added as an interchangeable ICM bonus because it requires a validated controllability/state-covariance formulation. Automatic environment-generation and MCMC extensions are deferred until the core memory and curiosity ablations establish a tested benefit.
+
+## 2027-01-01 — Pre-training audit blockers
+
+- **What:** Fixed first-ever and episode-transition RL2 status semantics; integrated competence preferences into the high-level categorical distribution and stored the exact rollout bias for PPO ratios; added isolated/shared ICM representation control; added explicit R0-R4b runner configurations; exported reward, KL, entropy, skill, competence and progress statistics; and extended checkpoint payloads with runtime history, optimizer state, RNG state and CUDA RNG state.
+- **Why:** The technical pre-training audit identified a curriculum likelihood mismatch, ambiguous first-step status, untested ICM gradient isolation, missing arm definitions and incomplete checkpoint/runtime logging.
+- **Validation:** `python -m unittest discover -s tests -v` — 57 tests passed. Short 5,000-step smoke runs passed for R0, R1, R2, R3, R4a and R4b using VALIDATION-only evaluation. No 500k run or TEST-layout evaluation was performed.

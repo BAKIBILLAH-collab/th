@@ -6,6 +6,8 @@ import random
 import statistics
 import tempfile
 import time
+import json
+import math
 from collections import deque
 from pathlib import Path
 
@@ -49,6 +51,76 @@ RUN_OVERRIDES = {
         "use_rl2_memory": True,
         "memory_window": 16,
     },
+    "R1": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": False,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+    },
+    "R2": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": True,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+    },
+    "R3": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": True,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "linear_anneal",
+        "curiosity_anneal_steps": 500_000,
+        "beta_floor": 0.0,
+        "icm_representation": "isolated",
+    },
+    "R4a": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": False,
+    },
+    "R4b": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
     "context_on": {"use_context_input": True},
     "context_off": {"use_context_input": False},
     "full_no_ewc": {
@@ -85,7 +157,7 @@ def _new_run(method, seed):
     stream = _V2EpisodeStream(env, train_seeds)
     preset = (
         "ppo"
-        if method in ("memory_ppo", "rl2_memory_ppo")
+        if method in ("memory_ppo", "rl2_memory_ppo", "R1", "R2", "R3")
         else "full"
     )
     config_overrides = {
@@ -125,15 +197,15 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
     try:
         for seed in validation_seeds:
             env = GridWorldV2(seed=seed, split="validation")
+            if agent.cfg.use_rl2_memory:
+                agent.rl2_history.clear()
+                agent.previous_action = 0
+                agent.previous_reward = 0.0
+                agent.previous_status = 0.0
             for _ in range(episodes_per_layout):
                 obs = env.reset()
                 history = []
                 memory_history = deque(maxlen=15)
-                if agent.cfg.use_rl2_memory:
-                    agent.rl2_history.clear()
-                    agent.previous_action = 0
-                    agent.previous_reward = 0.0
-                    agent.previous_status = 1.0
                 z = 0
                 option_steps = 0
                 need_skill = True
@@ -239,6 +311,26 @@ def _checkpoint_payload(method, seed, budget, checkpoint_every, agent, env,
         "python_rng": random.getstate(),
         "numpy_rng": np.random.get_state(),
         "torch_rng": torch.get_rng_state(),
+        "cuda_rng": (
+            torch.cuda.get_rng_state_all()
+            if torch.cuda.is_available() else None
+        ),
+        "runtime_state": agent.runtime_state_dict(),
+        "optimizer_states": {
+            "low": agent.opt.state_dict(),
+            "context": (
+                agent.opt_context.state_dict()
+                if agent.opt_context is not None else None
+            ),
+            "high": (
+                agent.opt_high.state_dict()
+                if agent.opt_high is not None else None
+            ),
+            "controller": (
+                agent.opt_ctrl.state_dict()
+                if agent.opt_ctrl is not None else None
+            ),
+        },
     }
 
 
@@ -272,11 +364,53 @@ def _load_checkpoint(path, method, seed, budget, checkpoint_every):
     random.setstate(payload["python_rng"])
     np.random.set_state(payload["numpy_rng"])
     torch.set_rng_state(payload["torch_rng"])
+    if payload.get("cuda_rng") is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(payload["cuda_rng"])
     env = payload["environment"]
     stream = _V2EpisodeStream(env, payload["train_seeds"])
     stream._index = payload["stream_index"]
     stream._has_reset = payload["stream_has_reset"]
-    return payload["agent"], env, stream, payload["train_seeds"], payload
+    agent = payload["agent"]
+    runtime = payload.get("runtime_state")
+    if runtime is not None:
+        agent.total_steps = int(runtime["total_steps"])
+        agent.beta = float(runtime["beta"])
+        agent.int_std = runtime["int_std"]
+        agent.count_std = runtime["count_std"]
+        agent.icm_ema = runtime["icm_ema"]
+        agent.memory_history = deque(runtime["memory_history"], maxlen=15)
+        agent.rl2_history = deque(
+            runtime["rl2_history"], maxlen=max(0, agent.cfg.memory_window - 1)
+        )
+        agent.previous_action = int(runtime["previous_action"])
+        agent.previous_reward = float(runtime["previous_reward"])
+        agent.previous_status = float(runtime["previous_status"])
+        agent.skill_competence = {
+            int(k): dict(v) for k, v in runtime["skill_competence"].items()
+        }
+        agent._episode_skill_history = list(
+            runtime["episode_skill_history"]
+        )
+        agent.last_stats = dict(runtime.get("last_stats", {}))
+        agent.ewc = runtime["ewc"]
+        agent.replay = runtime["replay"]
+    optimizer_states = payload.get("optimizer_states")
+    if optimizer_states is not None:
+        if optimizer_states["low"] is not None:
+            agent.opt.load_state_dict(optimizer_states["low"])
+        if (
+            optimizer_states["context"] is not None
+            and agent.opt_context is not None
+        ):
+            agent.opt_context.load_state_dict(optimizer_states["context"])
+        if optimizer_states["high"] is not None and agent.opt_high is not None:
+            agent.opt_high.load_state_dict(optimizer_states["high"])
+        if (
+            optimizer_states["controller"] is not None
+            and agent.opt_ctrl is not None
+        ):
+            agent.opt_ctrl.load_state_dict(optimizer_states["controller"])
+    return agent, env, stream, payload["train_seeds"], payload
 
 
 def _read_csv(path):
@@ -320,6 +454,7 @@ def _checkpoint_row(agent, method, seed, train_seconds, eval_seconds):
     started = time.perf_counter()
     validation = _evaluate(agent)
     eval_seconds += time.perf_counter() - started
+    last_stats = getattr(agent, "last_stats", {})
     return {
         "method": method,
         "seed": seed,
@@ -327,6 +462,38 @@ def _checkpoint_row(agent, method, seed, train_seconds, eval_seconds):
         "final_100_train_success": float(np.mean([episode[0] for episode in recent])),
         "train_seconds_since_start": train_seconds,
         "validation_seconds_since_start": eval_seconds,
+        "raw_icm_prediction_error": last_stats.get(
+            "raw_icm_prediction_error", 0.0
+        ),
+        "normalized_intrinsic_reward": last_stats.get(
+            "normalized_icm_reward", 0.0
+        ),
+        "beta": last_stats.get("beta", agent.beta),
+        "beta_scaled_intrinsic_reward": last_stats.get(
+            "beta_scaled_icm_reward", 0.0
+        ),
+        "intrinsic_extrinsic_ratio": last_stats.get(
+            "intrinsic_extrinsic_ratio", 0.0
+        ),
+        "diayn_reward": last_stats.get("diayn_reward", 0.0),
+        "total_training_reward": last_stats.get(
+            "total_training_reward", 0.0
+        ),
+        "low_ppo_approx_kl": last_stats.get("low_ppo_approx_kl", 0.0),
+        "high_ppo_approx_kl": last_stats.get("high_ppo_approx_kl", 0.0),
+        "policy_entropy": last_stats.get("low_policy_entropy", 0.0),
+        "icm_representation": last_stats.get(
+            "icm_representation", "off"
+        ),
+        "skill_counts": json.dumps(
+            last_stats.get("skill_counts", {}), sort_keys=True
+        ),
+        "skill_competence": json.dumps(
+            last_stats.get("skill_competence", {}), sort_keys=True
+        ),
+        "skill_progress": json.dumps(
+            last_stats.get("skill_progress", {}), sort_keys=True
+        ),
         **validation,
     }
 
@@ -408,6 +575,40 @@ def _train_one(method, seed, out_dir, budget=BUDGET,
                 "entropy": stats["action_entropy"],
                 "mean_beta": stats["beta"],
                 "context_loss": stats["context_loss"],
+                "external_reward": stats.get("mean_external_reward", 0.0),
+                "raw_icm_prediction_error": stats.get(
+                    "raw_icm_prediction_error", 0.0
+                ),
+                "normalized_intrinsic_reward": stats.get(
+                    "normalized_icm_reward", 0.0
+                ),
+                "beta_scaled_intrinsic_reward": stats.get(
+                    "beta_scaled_icm_reward", 0.0
+                ),
+                "intrinsic_extrinsic_ratio": stats.get(
+                    "intrinsic_extrinsic_ratio", 0.0
+                ),
+                "diayn_reward": stats.get("diayn_reward", 0.0),
+                "total_training_reward": stats.get(
+                    "total_training_reward", 0.0
+                ),
+                "low_ppo_approx_kl": stats.get("low_ppo_approx_kl", 0.0),
+                "high_ppo_approx_kl": stats.get("high_ppo_approx_kl", 0.0),
+                "icm_representation": stats.get(
+                    "icm_representation", "off"
+                ),
+                "skill_counts": json.dumps(
+                    stats.get("skill_counts", {}),
+                    sort_keys=True,
+                ),
+                "skill_competence": json.dumps(
+                    stats.get("skill_competence", {}),
+                    sort_keys=True,
+                ),
+                "skill_progress": json.dumps(
+                    stats.get("skill_progress", {}),
+                    sort_keys=True,
+                ),
             })
 
         row = _checkpoint_row(

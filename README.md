@@ -29,6 +29,41 @@ the sparse task reward, preventing the high-level selector from being the only c
 to discover the target.
 
 ## Experiment protocol
+### R0-R4 windowed recurrent memory experiment
+
+The new recurrent arm is **windowed recurrent PPO with PPO-trained GRU memory**
+and RL2-inspired previous-action, reward and termination inputs. It uses a
+sliding 16-step sequence and does not claim persistent cross-episode hidden
+state. Independent layout episodes reset the recurrent history; within a task,
+evaluation episodes preserve the online RL2-style history until the task boundary.
+
+R0 and R1-R4b use the same benchmark, seeds, 500k budget, PPO settings and
+VALIDATION-only evaluation. EWC and replay remain disabled for R0-R4b. TEST
+layout seeds are reserved and are not used by these commands.
+
+Short smoke runs:
+```
+python recurrent_memory_ablation_v2.py --method R0 --timing-test
+python recurrent_memory_ablation_v2.py --method R1 --timing-test
+python recurrent_memory_ablation_v2.py --method R2 --timing-test
+python recurrent_memory_ablation_v2.py --method R3 --timing-test
+python recurrent_memory_ablation_v2.py --method R4a --timing-test
+python recurrent_memory_ablation_v2.py --method R4b --timing-test
+```
+
+Full resumable runs:
+```
+python recurrent_memory_ablation_v2.py --method R0 --out diagnostics/R0_recurrent_ppo_500k
+python recurrent_memory_ablation_v2.py --method R1 --out diagnostics/R1_windowed_memory_500k
+python recurrent_memory_ablation_v2.py --method R2 --out diagnostics/R2_windowed_memory_fixed_icm_500k
+python recurrent_memory_ablation_v2.py --method R3 --out diagnostics/R3_windowed_memory_annealed_icm_500k
+python recurrent_memory_ablation_v2.py --method R4a --out diagnostics/R4a_hierarchy_skills_500k
+python recurrent_memory_ablation_v2.py --method R4b --out diagnostics/R4b_competence_curriculum_500k
+```
+
+R2 and R3 use isolated ICM feature representations, so ICM inverse-dynamics
+loss does not directly update policy memory. The separate `shared` setting
+preserves the existing shared-representation behavior for an explicit ablation.
 The environment now generates seeded layouts with random obstacles and a reachable random hidden goal.
 The observation has 52 values: normalized position, a local 5x5 obstacle patch, and a local 5x5
 episode-visit patch; it contains no goal or layout-context field. TRAIN seeds are 0-199, VALIDATION

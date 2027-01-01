@@ -6,7 +6,16 @@ import torch
 from agent import Agent, Config
 from env import GridWorldV2
 from diagnostic_stage35 import RecurrentPPO, _set_seed
-from full_context_ablation_v2 import _episode_seeds, _evaluate, _new_run
+from full_context_ablation_v2 import (
+    _checkpoint_payload,
+    _episode_seeds,
+    _evaluate,
+    _load_checkpoint,
+    _new_run,
+    _save_checkpoint,
+)
+import tempfile
+from pathlib import Path
 from models import RL2Memory
 from recurrent_memory_ablation_v2 import _reference_scores
 
@@ -195,6 +204,132 @@ class PPOTrainedMemoryV2Tests(unittest.TestCase):
         self.assertEqual(agent.skill_competence[selected]["attempts"], 1)
         self.assertGreater(agent.skill_competence[selected]["competence"], 0.0)
         self.assertGreater(agent.skill_competence[selected]["progress"], 0.0)
+
+    def test_rl2_status_first_episode_and_terminated_reset(self):
+        agent, env, _, _ = _new_run("rl2_memory_ppo", 9)
+        agent.start_episode(env.reset())
+        self.assertEqual(agent.previous_status, 0.0)
+        self.assertEqual(agent.previous_action, 0)
+        self.assertEqual(agent.previous_reward, 0.0)
+
+        agent.start_episode(
+            env.reset(),
+            previous_action=3,
+            previous_reward=1.0,
+            previous_status=1.0,
+        )
+        sequence = agent._rl2_window(env.reset())
+        self.assertEqual(sequence[-1, agent.obs_dim + agent.nA], 1.0)
+        self.assertEqual(sequence[-1, agent.obs_dim + agent.nA + 1], 1.0)
+        self.assertEqual(sequence[-1, agent.obs_dim + 3], 1.0)
+
+        agent.start_episode(
+            env.reset(),
+            previous_action=0,
+            previous_reward=0.0,
+            previous_status=0.0,
+        )
+        sequence = agent._rl2_window(env.reset())
+        self.assertEqual(sequence[-1, agent.obs_dim + agent.nA + 1], 0.0)
+
+    def test_high_level_curriculum_log_probability_ratio_starts_one(self):
+        agent, env, _, _ = _new_run("R4b", 10)
+        agent.start_episode(env.reset())
+        rollout = {
+            "obs": [], "h": [], "z": [], "logp": [], "v": [],
+            "terminated": [], "episode_end": [], "bootstrap_v": [],
+            "curriculum_bias": [],
+        }
+        agent._pick_skill(rollout)
+        bias = rollout["curriculum_bias"][0]
+        skill = rollout["z"][0]
+        old_logp = rollout["logp"][0]
+
+        state = rollout["h"][0]
+        base_logits, _ = agent.high(state)
+        adjusted_logits = base_logits + bias
+        recomputed = torch.distributions.Categorical(
+            logits=adjusted_logits
+        ).log_prob(torch.tensor(skill)).item()
+        self.assertAlmostEqual(recomputed, old_logp, places=3)
+
+        rollout["obs"] = [env.reset()]
+        high_count = max(len(rollout["z"]), 2)
+        advantages = np.zeros(high_count, dtype=np.float32)
+        returns = np.zeros(high_count, dtype=np.float32)
+        ratio = np.exp(recomputed - old_logp)
+        self.assertAlmostEqual(ratio, 1.0, places=3)
+
+    def test_competence_curriculum_requires_hierarchy_and_diayn(self):
+        with self.assertRaises(ValueError):
+            Config(
+                name="invalid",
+                use_hier=False,
+                use_diayn=True,
+                use_competence_curriculum=True,
+            )
+        with self.assertRaises(ValueError):
+            Config(
+                name="invalid",
+                use_hier=True,
+                use_diayn=False,
+                use_competence_curriculum=True,
+            )
+
+    def test_icm_isolated_mode_detaches_policy_memory(self):
+        agent, env, _, _ = _new_run("R2", 11)
+        self.assertEqual(agent.cfg.icm_representation, "isolated")
+        policy_h = torch.randn(agent.cfg.h_dim, requires_grad=True)
+        icm_h = agent.icm.represent(policy_h)
+        icm_h.sum().backward()
+        self.assertIsNone(policy_h.grad)
+
+    def test_rl2_checkpoint_round_trip_restores_runtime_and_optimizer(self):
+        agent, env, stream, train_seeds = _new_run("R2", 12)
+        agent.cfg.n_steps = 64
+        batch, high, stats = agent.collect(stream.policy_env)
+        agent.update(batch, high, stats)
+        payload = _checkpoint_payload(
+            "R2", 12, 500_000, 100_000,
+            agent, env, stream, train_seeds, {
+                "train_seconds_since_start": 1.0,
+                "validation_seconds_since_start": 1.0,
+            },
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.pt"
+            _save_checkpoint(path, payload)
+            restored, _, restored_stream, _, _ = _load_checkpoint(
+                path, "R2", 12, 500_000, 100_000
+            )
+
+        self.assertEqual(restored.total_steps, agent.total_steps)
+        self.assertEqual(restored.previous_action, agent.previous_action)
+        self.assertEqual(restored.previous_reward, agent.previous_reward)
+        self.assertEqual(restored.previous_status, agent.previous_status)
+        self.assertEqual(restored.rl2_history.maxlen,
+                         agent.rl2_history.maxlen)
+        self.assertEqual(restored_stream._index, stream._index)
+
+    def test_R1_through_R4b_arms_are_independently_configured(self):
+        r1, _, _, _ = _new_run("R1", 13)
+        r2, _, _, _ = _new_run("R2", 13)
+        r3, _, _, _ = _new_run("R3", 13)
+        r4a, _, _, _ = _new_run("R4a", 13)
+        r4b, _, _, _ = _new_run("R4b", 13)
+
+        self.assertFalse(r1.cfg.use_icm)
+        self.assertTrue(r2.cfg.use_icm)
+        self.assertEqual(r2.cfg.curiosity_schedule, "fixed")
+        self.assertEqual(r3.cfg.curiosity_schedule, "linear_anneal")
+        self.assertTrue(r4a.cfg.use_hier)
+        self.assertTrue(r4a.cfg.use_diayn)
+        self.assertFalse(r4a.cfg.use_competence_curriculum)
+        self.assertTrue(r4b.cfg.use_competence_curriculum)
+        for agent in (r1, r2, r3, r4a, r4b):
+            self.assertTrue(agent.cfg.use_rl2_memory)
+            self.assertEqual(agent.cfg.continual, "none")
+            self.assertFalse(agent.cfg.use_count_novelty)
 
     def test_reference_uses_same_seed_500k_recurrent_results(self):
         scores = _reference_scores(

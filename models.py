@@ -194,17 +194,34 @@ class HighLevel(nn.Module):
 
 class ICM(nn.Module):
     """3B. Intrinsic Curiosity Module: inverse + forward model on h_t."""
-    def __init__(self, h_dim, n_actions):
+    def __init__(self, h_dim, n_actions, representation="isolated"):
         super().__init__()
         self.n_actions = n_actions
+        self.representation = representation
+        self.feature = (
+            nn.Sequential(
+                nn.Linear(h_dim, h_dim),
+                nn.ReLU(),
+                nn.Linear(h_dim, h_dim),
+            )
+            if representation == "isolated" else None
+        )
         self.inverse = nn.Sequential(nn.Linear(2 * h_dim, 64), nn.ReLU(), nn.Linear(64, n_actions))
         self.forward_m = nn.Sequential(nn.Linear(h_dim + n_actions, 64), nn.ReLU(), nn.Linear(64, h_dim))
+
+    def represent(self, h):
+        if self.feature is None:
+            return h
+        return self.feature(h.detach())
 
     def predict_next(self, h, a):
         return self.forward_m(torch.cat([h, F.one_hot(a, self.n_actions).float()], -1))
 
     def intrinsic(self, h, h_next, a):
         """r_int = 0.5 * || phi_hat(s') - phi(s') ||^2  (averaged over feature dim)."""
+        if self.feature is not None:
+            h = self.represent(h)
+            h_next = self.represent(h_next)
         return 0.5 * ((self.predict_next(h, a) - h_next) ** 2).mean(-1)
 
 
