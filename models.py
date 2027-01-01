@@ -28,6 +28,20 @@ class PPOTrainedMemory(nn.Module):
         return output[:, -1]
 
 
+class R0RecurrentBackbone(nn.Module):
+    """Exact R0 16-observation recurrent backbone without RL2 extra inputs."""
+    def __init__(self, obs_dim, h_dim=64, window=16):
+        super().__init__()
+        self.window = window
+        self.gru = nn.GRU(obs_dim, h_dim, batch_first=True)
+
+    def forward(self, observations):
+        if observations.ndim == 2:
+            observations = observations.unsqueeze(0)
+        output, _ = self.gru(observations)
+        return output[:, -1]
+
+
 class RL2Memory(nn.Module):
     """RL2-style recurrent memory trained end-to-end by the PPO loss.
 

@@ -29,6 +29,43 @@ the sparse task reward, preventing the high-level selector from being the only c
 to discover the target.
 
 ## Experiment protocol
+### Integrated H0-H4 hybrid
+
+H0 preserves the exact R0 recurrent PPO implementation. H1-H4 use the
+R0-compatible recurrent backbone and do not use the underperforming R1
+windowed GRU memory inputs.
+
+Short smoke commands:
+```
+python integrated_hybrid.py --out results/integrated_hybrid
+```
+
+Exact H configuration runner commands:
+```
+python recurrent_memory_ablation_v2.py --method R0 --out diagnostics/H0
+python recurrent_memory_ablation_v2.py --method R1 --out diagnostics/H1_fixed
+```
+
+H1 fixed/annealed, H2, H3 and H4 are represented by `H1_fixed`,
+`H1_annealed`, `H2`, `H3`, `H4_none`, `H4_ewc`, `H4_replay`, and
+`H4_both` in `RUN_OVERRIDES` in `full_context_ablation_v2.py`.
+
+Examples:
+```
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H1_fixed',0,'diagnostics/H1_fixed',budget=500000,checkpoint_every=100000)"
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H1_annealed',0,'diagnostics/H1_annealed',budget=500000,checkpoint_every=100000)"
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H2',0,'diagnostics/H2',budget=500000,checkpoint_every=100000)"
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H3',0,'diagnostics/H3',budget=500000,checkpoint_every=100000)"
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H4_both',0,'diagnostics/H4_both',budget=500000,checkpoint_every=100000)"
+```
+
+The H4 dynamic protocol is callable separately and is not part of static smoke:
+```
+python -c "from integrated_hybrid import run_h4_dynamic_protocol; print(run_h4_dynamic_protocol('results/integrated_hybrid'))"
+```
+
+No TEST layouts are used by these development runners.
+
 ### R0-R4 windowed recurrent memory experiment
 
 The new recurrent arm is **windowed recurrent PPO with PPO-trained GRU memory**

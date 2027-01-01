@@ -246,7 +246,7 @@ def _train_r0(seed, out_dir, budget=BUDGET,
             remaining = target - agent.total_steps
             started = time.perf_counter()
             batch = agent.collect(stream.policy_env, min(500, remaining))
-            agent.update(batch)
+            entropy = agent.update(batch)
             train_seconds += time.perf_counter() - started
         started = time.perf_counter()
         validation = _evaluate_recurrent_ppo(agent)
@@ -262,6 +262,18 @@ def _train_r0(seed, out_dir, budget=BUDGET,
             ),
             "train_seconds_since_start": train_seconds,
             "validation_seconds_since_start": eval_seconds,
+            "external_reward": (
+                float(np.mean(batch["rewards"]))
+                if "rewards" in batch else 0.0
+            ),
+            "policy_entropy": entropy,
+            "ppo_policy_loss": agent.last_policy_loss,
+            "ppo_value_loss": agent.last_value_loss,
+            "approx_kl": agent.last_approx_kl,
+            "episode_length": (
+                float(batch["episode_length"])
+                if "episode_length" in batch else 0.0
+            ),
             **validation,
         }
         _append_csv(checkpoint_log, row)

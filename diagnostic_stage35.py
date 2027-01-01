@@ -98,6 +98,10 @@ class RecurrentPPO:
         self.obs = None
         self.episode_return = 0.0
         self.total_steps = 0
+        self.last_policy_loss = 0.0
+        self.last_value_loss = 0.0
+        self.last_approx_kl = 0.0
+        self.last_episode_length = 0.0
 
     def _window(self, history, obs):
         sequence = np.zeros((16, self.obs_dim), dtype=np.float32)
@@ -119,6 +123,8 @@ class RecurrentPPO:
         rewards, terminated, episode_end, bootstrap_values, entropies = [], [], [], [], []
         completed = 0
         successes = 0
+        episode_lengths = []
+        episode_length = 0
         while len(actions) < n_steps:
             sequence = self._window(self.history, self.obs)
             with torch.no_grad():
@@ -139,6 +145,7 @@ class RecurrentPPO:
             entropies.append(entropy)
             self.episode_entropy.append(entropy)
             self.episode_return += reward
+            episode_length += 1
             self.total_steps += 1
             self.history.append(np.asarray(self.obs, dtype=np.float32).copy())
             bootstrap_value = None
@@ -152,6 +159,8 @@ class RecurrentPPO:
             bootstrap_values.append(bootstrap_value)
             if done:
                 success = float(info["success"])
+                episode_lengths.append(episode_length)
+                episode_length = 0
                 self.episode_history.append((
                     success,
                     float(self.episode_return),
@@ -187,6 +196,11 @@ class RecurrentPPO:
             "completed": completed,
             "completed_episodes": completed,
             "successes": successes,
+            "rewards": np.asarray(rewards, np.float32),
+            "episode_length": (
+                float(np.mean(episode_lengths))
+                if episode_lengths else float(episode_length)
+            ),
         }
 
     def update(self, batch):
@@ -197,6 +211,7 @@ class RecurrentPPO:
         returns = torch.as_tensor(batch["returns"])
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
         indices = np.arange(len(actions))
+        policy_losses, value_losses, kl_values = [], [], []
         for _ in range(self.epochs):
             self.rng.shuffle(indices)
             for start in range(0, len(indices), self.minibatch):
@@ -204,6 +219,16 @@ class RecurrentPPO:
                 logits, values = self.model(states[idx])
                 distribution = Categorical(logits=logits)
                 ratio = (distribution.log_prob(actions[idx]) - old_logps[idx]).exp()
+                kl_values.append(float(
+                    (old_logps[idx] - distribution.log_prob(actions[idx])).mean().detach()
+                ))
+                policy_loss_value = -torch.min(
+                    ratio * advantages[idx],
+                    ratio.clamp(1 - self.clip, 1 + self.clip) * advantages[idx],
+                ).mean()
+                value_loss_value = F.mse_loss(values, returns[idx])
+                policy_losses.append(float(policy_loss_value.detach()))
+                value_losses.append(float(value_loss_value.detach()))
                 policy_loss = -torch.min(
                     ratio * advantages[idx],
                     ratio.clamp(1 - self.clip, 1 + self.clip) * advantages[idx],
@@ -217,6 +242,15 @@ class RecurrentPPO:
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), 0.5)
                 self.optimizer.step()
+        self.last_policy_loss = (
+            float(np.mean(policy_losses)) if policy_losses else 0.0
+        )
+        self.last_value_loss = (
+            float(np.mean(value_losses)) if value_losses else 0.0
+        )
+        self.last_approx_kl = (
+            float(np.mean(kl_values)) if kl_values else 0.0
+        )
         return float(np.mean(batch["entropies"]))
 
 

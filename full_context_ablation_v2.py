@@ -40,6 +40,152 @@ BUDGET = 1_000_000
 CHECKPOINT_EVERY = 100_000
 CHECKPOINT_SCHEMA = 1
 RUN_OVERRIDES = {
+    "H0": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": False,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+    },
+    "H1_fixed": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+    },
+    "H1_annealed": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "linear_anneal",
+        "curiosity_anneal_steps": 500000,
+        "beta_floor": 0.0,
+        "icm_representation": "isolated",
+    },
+    "H2": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": False,
+    },
+    "H3": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "H4_none": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "H4_ewc": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "ewc",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "H4_replay": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "replay",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "H4_both": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "ewc",
+        "use_replay": True,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
     "memory_ppo": {
         "context_dim": 0,
         "use_context_input": False,
@@ -157,7 +303,10 @@ def _new_run(method, seed):
     stream = _V2EpisodeStream(env, train_seeds)
     preset = (
         "ppo"
-        if method in ("memory_ppo", "rl2_memory_ppo", "R1", "R2", "R3")
+        if method in (
+            "memory_ppo", "rl2_memory_ppo", "R1", "R2", "R3",
+            "H0", "H1_fixed", "H1_annealed",
+        )
         else "full"
     )
     config_overrides = {
@@ -184,12 +333,86 @@ def _context(agent, history):
 
 
 @torch.no_grad()
+def _evaluate_layout(agent, layout_seed, split="train", episodes=10):
+    """Evaluate one explicit layout without policy or memory parameter updates."""
+    python_rng = random.getstate()
+    numpy_rng = np.random.get_state()
+    torch_rng = torch.get_rng_state().clone()
+    agent_rng = agent.rng.get_state()
+    r0_history = deque(agent.r0_history)
+    rl2_history = deque(agent.rl2_history)
+    previous_action = agent.previous_action
+    previous_reward = agent.previous_reward
+    previous_status = agent.previous_status
+    successes, returns = [], []
+    try:
+        env = GridWorldV2(seed=layout_seed, split=split)
+        if agent.cfg.use_r0_backbone:
+            agent.r0_history.clear()
+        if agent.cfg.use_rl2_memory:
+            agent.rl2_history.clear()
+            agent.previous_action = 0
+            agent.previous_reward = 0.0
+            agent.previous_status = 0.0
+        for _ in range(episodes):
+            obs = env.reset()
+            episode_return = 0.0
+            while True:
+                if agent.cfg.use_r0_backbone:
+                    memory_sequence = agent._r0_window(
+                        agent.r0_history, obs
+                    )
+                elif agent.cfg.use_rl2_memory:
+                    memory_sequence = agent._rl2_window(obs)
+                else:
+                    memory_sequence = None
+                h = agent._encode_observations(
+                    agent.T(obs), memory_sequence
+                )
+                if agent.cfg.use_hier:
+                    high_logits, _ = agent.high(h)
+                    skill = int(Categorical(logits=high_logits).sample().item())
+                else:
+                    skill = 0
+                logits, _ = agent.ac(h, agent.zoh(skill))
+                action = int(Categorical(logits=logits).sample().item())
+                next_obs, reward, done, info = env.step(action)
+                episode_return += reward
+                if agent.cfg.use_r0_backbone:
+                    agent.r0_history.append(
+                        np.asarray(obs, dtype=np.float32).copy()
+                    )
+                obs = next_obs
+                if done:
+                    successes.append(float(info["success"]))
+                    returns.append(float(episode_return))
+                    break
+        return {
+            "layout_seed": layout_seed,
+            "success": float(np.mean(successes)),
+            "return": float(np.mean(returns)),
+            "episodes": len(successes),
+        }
+    finally:
+        random.setstate(python_rng)
+        np.random.set_state(numpy_rng)
+        torch.set_rng_state(torch_rng)
+        agent.rng.set_state(agent_rng)
+        agent.r0_history = r0_history
+        agent.rl2_history = rl2_history
+        agent.previous_action = previous_action
+        agent.previous_reward = previous_reward
+        agent.previous_status = previous_status
+
+
+@torch.no_grad()
 def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
     python_rng = random.getstate()
     numpy_rng = np.random.get_state()
     torch_rng = torch.get_rng_state().clone()
     agent_rng = agent.rng.get_state()
     rl2_history = deque(agent.rl2_history)
+    r0_history = deque(agent.r0_history)
     previous_action = agent.previous_action
     previous_reward = agent.previous_reward
     previous_status = agent.previous_status
@@ -202,10 +425,19 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                 agent.previous_action = 0
                 agent.previous_reward = 0.0
                 agent.previous_status = 0.0
+            if agent.cfg.use_r0_backbone:
+                agent.r0_history.clear()
             for _ in range(episodes_per_layout):
                 obs = env.reset()
                 history = []
                 memory_history = deque(maxlen=15)
+                if agent.cfg.use_rl2_memory:
+                    agent.rl2_history.clear()
+                    agent.previous_action = 0
+                    agent.previous_reward = 0.0
+                    agent.previous_status = 0.0
+                if agent.cfg.use_r0_backbone:
+                    agent.r0_history.clear()
                 z = 0
                 option_steps = 0
                 need_skill = True
@@ -214,6 +446,10 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                     context = _context(agent, history)
                     if agent.cfg.use_rl2_memory:
                         memory_sequence = agent._rl2_window(obs)
+                    elif agent.cfg.use_r0_backbone:
+                        memory_sequence = agent._r0_window(
+                            agent.r0_history, obs
+                        )
                     else:
                         memory_sequence = agent._memory_window(
                             memory_history, obs
@@ -256,6 +492,10 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                         agent.previous_status = float(
                             done or bool(info.get("truncated", False))
                         )
+                    elif agent.cfg.use_r0_backbone:
+                        agent.r0_history.append(
+                            np.asarray(obs, dtype=np.float32).copy()
+                        )
                     else:
                         memory_history.append(
                             np.asarray(obs, dtype=np.float32).copy()
@@ -281,6 +521,7 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
         torch.set_rng_state(torch_rng)
         agent.rng.set_state(agent_rng)
         agent.rl2_history = rl2_history
+        agent.r0_history = r0_history
         agent.previous_action = previous_action
         agent.previous_reward = previous_reward
         agent.previous_status = previous_status
@@ -379,6 +620,10 @@ def _load_checkpoint(path, method, seed, budget, checkpoint_every):
         agent.count_std = runtime["count_std"]
         agent.icm_ema = runtime["icm_ema"]
         agent.memory_history = deque(runtime["memory_history"], maxlen=15)
+        agent.r0_history = deque(
+            runtime.get("r0_history", []),
+            maxlen=max(0, agent.cfg.memory_window - 1),
+        )
         agent.rl2_history = deque(
             runtime["rl2_history"], maxlen=max(0, agent.cfg.memory_window - 1)
         )
@@ -475,6 +720,12 @@ def _checkpoint_row(agent, method, seed, train_seconds, eval_seconds):
         "intrinsic_extrinsic_ratio": last_stats.get(
             "intrinsic_extrinsic_ratio", 0.0
         ),
+        "mean_abs_external_reward": last_stats.get(
+            "mean_abs_external_reward", 0.0
+        ),
+        "mean_abs_beta_scaled_icm": last_stats.get(
+            "mean_abs_beta_scaled_icm", 0.0
+        ),
         "diayn_reward": last_stats.get("diayn_reward", 0.0),
         "total_training_reward": last_stats.get(
             "total_training_reward", 0.0
@@ -482,6 +733,13 @@ def _checkpoint_row(agent, method, seed, train_seconds, eval_seconds):
         "low_ppo_approx_kl": last_stats.get("low_ppo_approx_kl", 0.0),
         "high_ppo_approx_kl": last_stats.get("high_ppo_approx_kl", 0.0),
         "policy_entropy": last_stats.get("low_policy_entropy", 0.0),
+        "ppo_policy_loss": last_stats.get("ppo_policy_loss", 0.0),
+        "ppo_value_loss": last_stats.get("ppo_value_loss", 0.0),
+        "discriminator_loss": last_stats.get(
+            "discriminator_loss", 0.0
+        ),
+        "external_reward": last_stats.get("mean_external_reward", 0.0),
+        "episode_length": last_stats.get("episode_length", 0.0),
         "icm_representation": last_stats.get(
             "icm_representation", "off"
         ),

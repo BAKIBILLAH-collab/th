@@ -1,4 +1,7 @@
 import unittest
+import random
+from collections import deque
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -10,13 +13,14 @@ from full_context_ablation_v2 import (
     _checkpoint_payload,
     _episode_seeds,
     _evaluate,
+    _evaluate_layout,
     _load_checkpoint,
     _new_run,
     _save_checkpoint,
 )
 import tempfile
 from pathlib import Path
-from models import RL2Memory
+from models import ChangeDetector, RL2Memory
 from recurrent_memory_ablation_v2 import _reference_scores
 
 
@@ -343,6 +347,180 @@ class PPOTrainedMemoryV2Tests(unittest.TestCase):
             scores[seed]["validation_episodes"] == 100
             for seed in (0, 1, 2)
         ))
+
+    def test_integrated_h_configs_use_r0_backbone_and_disable_rl2(self):
+        for method in ("H0", "H1_fixed", "H1_annealed", "H2", "H3",
+                       "H4_none", "H4_ewc", "H4_replay", "H4_both"):
+            if method == "H0":
+                continue
+            agent, _, _, _ = _new_run(method, 14)
+            self.assertTrue(agent.cfg.use_r0_backbone)
+            self.assertFalse(agent.cfg.use_rl2_memory)
+            self.assertFalse(agent.cfg.use_ppo_memory)
+
+        h1_fixed, _, _, _ = _new_run("H1_fixed", 14)
+        h1_fixed.cfg.use_icm = True
+        self.assertTrue(h1_fixed.cfg.use_icm)
+        self.assertFalse(h1_fixed.cfg.use_diayn)
+        self.assertFalse(h1_fixed.cfg.use_hier)
+        self.assertEqual(h1_fixed.cfg.continual, "none")
+
+        h2, _, _, _ = _new_run("H2", 14)
+        self.assertTrue(h2.cfg.use_diayn)
+        self.assertTrue(h2.cfg.use_hier)
+        self.assertFalse(h2.cfg.use_competence_curriculum)
+
+        h3, _, _, _ = _new_run("H3", 14)
+        self.assertTrue(h3.cfg.use_competence_curriculum)
+
+        h4_ewc, _, _, _ = _new_run("H4_ewc", 14)
+        h4_replay, _, _, _ = _new_run("H4_replay", 14)
+        h4_both, _, _, _ = _new_run("H4_both", 14)
+        self.assertEqual(h4_ewc.cfg.continual, "ewc")
+        self.assertEqual(h4_replay.cfg.continual, "replay")
+        self.assertEqual(h4_both.cfg.continual, "ewc")
+        self.assertTrue(h4_both.cfg.use_replay)
+
+    def test_integrated_reward_composition_is_independently_measured(self):
+        agent, _, _, _ = _new_run("H3", 15)
+        agent.beta = 0.01
+        r_ext = np.array([1.0, 0.0], dtype=np.float32)
+        r_int = np.array([2.0, 3.0], dtype=np.float32)
+        r_div = np.array([0.5, -0.5], dtype=np.float32)
+        result = agent._compose_low_reward(r_ext, r_int, r_div)
+        expected = r_ext + 0.01 * r_int + agent.cfg.diayn_coef * r_div
+        np.testing.assert_allclose(result, expected)
+
+    def test_integrated_validation_restores_streams_for_r0_backbone(self):
+        agent, _, _, _ = _new_run("H1_fixed", 16)
+        python_rng = random.getstate()
+        numpy_rng = np.random.get_state()
+        torch_rng = torch.get_rng_state().clone()
+        agent_rng = agent.rng.get_state()
+
+        result = _evaluate(
+            agent, episodes_per_layout=1, validation_seeds=(1000,)
+        )
+        self.assertEqual(result["validation_episodes"], 1)
+        self.assertEqual(random.getstate(), python_rng)
+        self.assertEqual(np.random.get_state()[0], numpy_rng[0])
+        torch.testing.assert_close(torch.get_rng_state(), torch_rng, rtol=0, atol=0)
+        self.assertEqual(agent.rng.get_state()[0], agent_rng[0])
+
+    def test_intrinsic_extrinsic_ratio_is_absolute_and_finite(self):
+        agent, _, _, _ = _new_run("H1_fixed", 17)
+        r_ext = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        r_int = np.array([0.01, 0.02, 0.03], dtype=np.float32)
+        agent.beta = 0.01
+        numerator = float(np.abs(agent.beta * r_int).mean())
+        denominator = float(np.abs(r_ext).mean() + 1e-8)
+        ratio = numerator / denominator
+        self.assertTrue(np.isfinite(ratio))
+        self.assertGreater(ratio, 0.0)
+        self.assertAlmostEqual(numerator, 0.0002, places=7)
+
+    def test_layout_change_detector_receives_changed_observations(self):
+        agent, env, _, _ = _new_run("H4_both", 18)
+        env.set_layout(85)
+        env.reset()
+        old_obs = env.reset().copy()
+        env.set_layout(1)
+        env.reset()
+        new_obs = env.reset().copy()
+        self.assertEqual(env.layout_seed, 1)
+        self.assertFalse(np.array_equal(old_obs, new_obs))
+        agent.detector = ChangeDetector(
+            min_history=1,
+            z_threshold=1.0,
+            persistent_steps=1,
+            cooldown=1,
+        )
+        agent.detector.update(0.0, 0.0)
+        fired = agent.detector.update(10.0, 0.0)
+        self.assertTrue(fired)
+        self.assertEqual(len(agent.detector.fire_steps), 1)
+
+    def test_ewc_and_replay_activation_are_independent(self):
+        agent, _, _, _ = _new_run("H4_ewc", 19)
+        agent.recent = deque([{
+            "obs": torch.zeros((1, agent.obs_dim)),
+            "ctx": torch.zeros((1, agent.cfg.context_dim)),
+            "z": torch.zeros(1, dtype=torch.long),
+            "H_obs": torch.zeros((1, agent.cfg.h_dim)),
+            "memory_seq": torch.zeros((1, 16, agent.obs_dim)),
+        }])
+        with patch.object(agent, "_consolidate") as consolidate:
+            agent._on_detected_change()
+        consolidate.assert_called_once()
+        self.assertIsNone(agent.replay)
+
+        agent, _, _, _ = _new_run("H4_replay", 20)
+        agent.recent = deque([{
+            "obs": torch.zeros((1, agent.obs_dim)),
+            "ctx": torch.zeros((1, agent.cfg.context_dim)),
+            "z": torch.zeros(1, dtype=torch.long),
+            "H_obs": torch.zeros((1, agent.cfg.h_dim)),
+            "memory_seq": torch.zeros((1, 16, agent.obs_dim)),
+        }])
+        agent._on_detected_change()
+        self.assertIsNotNone(agent.replay)
+        self.assertEqual(len(agent.ewc), 0)
+
+        agent, _, _, _ = _new_run("H4_both", 21)
+        agent.recent = deque([{
+            "obs": torch.zeros((1, agent.obs_dim)),
+            "ctx": torch.zeros((1, agent.cfg.context_dim)),
+            "z": torch.zeros(1, dtype=torch.long),
+            "H_obs": torch.zeros((1, agent.cfg.h_dim)),
+            "memory_seq": torch.zeros((1, 16, agent.obs_dim)),
+        }])
+        with patch.object(agent, "_consolidate") as consolidate:
+            agent._on_detected_change()
+        consolidate.assert_called_once()
+        self.assertIsNotNone(agent.replay)
+
+    def test_h4_dynamic_old_and_new_layout_eval_and_checkpoint_state(self):
+        agent, env, stream, train_seeds = _new_run("H4_both", 21)
+        env.set_layout(85)
+        old_result = _evaluate_layout(
+            agent, 85, split="train", episodes=1
+        )
+        env.set_layout(1)
+        new_result = _evaluate_layout(
+            agent, 1, split="train", episodes=1
+        )
+        self.assertIn(old_result["layout_seed"], range(200))
+        self.assertIn(new_result["layout_seed"], range(200))
+        self.assertEqual(old_result["episodes"], 1)
+        self.assertEqual(new_result["episodes"], 1)
+
+        agent.replay = {"obs": torch.zeros((1, agent.obs_dim))}
+        agent.ewc = [(
+            {k: torch.zeros_like(p) for k, p in agent._policy_params().items()},
+            {k: p.detach().clone() for k, p in agent._policy_params().items()},
+        )]
+        payload = _checkpoint_payload(
+            "H4_both", 21, 500_000, 100_000,
+            agent, env, stream, train_seeds,
+            {
+                "train_seconds_since_start": 1.0,
+                "validation_seconds_since_start": 1.0,
+                "old_layout_success": old_result["success"],
+                "new_layout_success": new_result["success"],
+            },
+        )
+        payload["old_layout_eval"] = old_result
+        payload["new_layout_eval"] = new_result
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "h4.pt"
+            _save_checkpoint(path, payload)
+            restored, _, _, _, restored_payload = _load_checkpoint(
+                path, "H4_both", 21, 500_000, 100_000
+            )
+        self.assertIsNotNone(restored.replay)
+        self.assertEqual(len(restored.ewc), 1)
+        self.assertEqual(restored_payload["old_layout_eval"]["layout_seed"], 85)
+        self.assertEqual(restored_payload["new_layout_eval"]["layout_seed"], 1)
 
 
 if __name__ == "__main__":

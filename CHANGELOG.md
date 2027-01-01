@@ -79,3 +79,15 @@
 - **What:** Fixed first-ever and episode-transition RL2 status semantics; integrated competence preferences into the high-level categorical distribution and stored the exact rollout bias for PPO ratios; added isolated/shared ICM representation control; added explicit R0-R4b runner configurations; exported reward, KL, entropy, skill, competence and progress statistics; and extended checkpoint payloads with runtime history, optimizer state, RNG state and CUDA RNG state.
 - **Why:** The technical pre-training audit identified a curriculum likelihood mismatch, ambiguous first-step status, untested ICM gradient isolation, missing arm definitions and incomplete checkpoint/runtime logging.
 - **Validation:** `python -m unittest discover -s tests -v` — 57 tests passed. Short 5,000-step smoke runs passed for R0, R1, R2, R3, R4a and R4b using VALIDATION-only evaluation. No 500k run or TEST-layout evaluation was performed.
+
+## 2027-01-02 — Integrated H0-H4 hybrid prototype
+
+- **What:** Added an R0-compatible recurrent backbone mode, explicit H0-H4 configuration switches, fixed/annealed ICM logging, DIAYN/hierarchy/curriculum integration, independent EWC/replay options and an H0-H4 short smoke runner.
+- **Why:** Build a scientifically controlled integrated hybrid while preserving the existing R0 recurrent PPO implementation and excluding the underperforming R1 memory variant from the main architecture.
+- **Validation:** `python -m unittest discover -s tests -v` — 60 tests passed. Short 5,000-step smokes completed for H0, H1 fixed/annealed, H2, H3 and H4; no 500k training or TEST-layout selection was performed.
+
+## 2027-01-02 — Minimal H4 smoke diagnostic corrections
+
+- **What:** Corrected intrinsic/extrinsic ratio reporting to use absolute reward aggregates and separate numerator/denominator fields. Added an explicitly callable H4 dynamic-layout protocol with old/new layout evaluation and adaptation checkpoint payload. Added R0 policy/value/episode diagnostics and deterministic EWC/replay activation tests.
+- **Why:** Address the confirmed H4 diagnostic gaps without changing the R0 backbone, PPO hyperparameters or experimental outputs.
+- **Validation:** `python -m unittest discover -s tests -v` — 64 tests passed. No training, smoke runs or 500k experiments were executed during this correction phase.
