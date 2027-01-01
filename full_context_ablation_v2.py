@@ -43,6 +43,12 @@ RUN_OVERRIDES = {
         "use_context_input": False,
         "use_ppo_memory": True,
     },
+    "rl2_memory_ppo": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "memory_window": 16,
+    },
     "context_on": {"use_context_input": True},
     "context_off": {"use_context_input": False},
     "full_no_ewc": {
@@ -77,7 +83,11 @@ def _new_run(method, seed):
     train_seeds = _episode_seeds(seed)
     env = GridWorldV2(seed=train_seeds[0], split="train")
     stream = _V2EpisodeStream(env, train_seeds)
-    preset = "ppo" if method == "memory_ppo" else "full"
+    preset = (
+        "ppo"
+        if method in ("memory_ppo", "rl2_memory_ppo")
+        else "full"
+    )
     config_overrides = {
         "context_dim": 32,
         "n_steps": ROLLOUT_STEPS,
@@ -107,6 +117,10 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
     numpy_rng = np.random.get_state()
     torch_rng = torch.get_rng_state().clone()
     agent_rng = agent.rng.get_state()
+    rl2_history = deque(agent.rl2_history)
+    previous_action = agent.previous_action
+    previous_reward = agent.previous_reward
+    previous_status = agent.previous_status
     successes, returns, entropies = [], [], []
     try:
         for seed in validation_seeds:
@@ -115,15 +129,25 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                 obs = env.reset()
                 history = []
                 memory_history = deque(maxlen=15)
+                if agent.cfg.use_rl2_memory:
+                    agent.rl2_history.clear()
+                    agent.previous_action = 0
+                    agent.previous_reward = 0.0
+                    agent.previous_status = 1.0
                 z = 0
                 option_steps = 0
                 need_skill = True
                 episode_return = 0.0
                 while True:
                     context = _context(agent, history)
+                    if agent.cfg.use_rl2_memory:
+                        memory_sequence = agent._rl2_window(obs)
+                    else:
+                        memory_sequence = agent._memory_window(
+                            memory_history, obs
+                        )
                     h = agent._encode_observations(
-                        agent.T(obs),
-                        agent._memory_window(memory_history, obs),
+                        agent.T(obs), memory_sequence
                     )
                     state = torch.cat([h, context])
                     if need_skill:
@@ -138,9 +162,32 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                     entropies.append(float(distribution.entropy().item()))
                     next_obs, reward, done, info = env.step(action)
                     episode_return += reward
-                    memory_history.append(
-                        np.asarray(obs, dtype=np.float32).copy()
-                    )
+                    if agent.cfg.use_rl2_memory:
+                        feature = np.zeros(
+                            (agent.obs_dim + agent.nA + 2,), dtype=np.float32
+                        )
+                        feature[:agent.obs_dim] = np.asarray(
+                            obs, dtype=np.float32
+                        )
+                        feature[
+                            agent.obs_dim + agent.previous_action
+                        ] = 1.0
+                        feature[agent.obs_dim + agent.nA] = (
+                            agent.previous_reward
+                        )
+                        feature[agent.obs_dim + agent.nA + 1] = (
+                            agent.previous_status
+                        )
+                        agent.rl2_history.append(feature)
+                        agent.previous_action = int(action)
+                        agent.previous_reward = float(reward)
+                        agent.previous_status = float(
+                            done or bool(info.get("truncated", False))
+                        )
+                    else:
+                        memory_history.append(
+                            np.asarray(obs, dtype=np.float32).copy()
+                        )
                     history.append((np.asarray(obs, dtype=np.float32).copy(), action))
                     history = history[-16:]
                     option_steps += 1
@@ -161,6 +208,10 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
         np.random.set_state(numpy_rng)
         torch.set_rng_state(torch_rng)
         agent.rng.set_state(agent_rng)
+        agent.rl2_history = rl2_history
+        agent.previous_action = previous_action
+        agent.previous_reward = previous_reward
+        agent.previous_status = previous_status
     return {
         "validation_success": float(np.mean(successes)),
         "validation_return": float(np.mean(returns)),

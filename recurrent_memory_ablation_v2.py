@@ -48,11 +48,11 @@ def _reference_scores(reference_csv, seeds=SEEDS, step=BUDGET):
     return scores
 
 
-def _summarize(out_dir, reference_csv=REFERENCE_CSV):
+def _summarize(out_dir, reference_csv=REFERENCE_CSV, method="rl2_memory_ppo"):
     reference = _reference_scores(reference_csv)
     comparisons = []
     for seed in SEEDS:
-        path = Path(out_dir) / f"memory_ppo_seed{seed:02d}" / "checkpoints.csv"
+        path = Path(out_dir) / f"{method}_seed{seed:02d}" / "checkpoints.csv"
         matches = [
             row for row in _read_csv(path)
             if int(row["steps"]) == BUDGET
@@ -63,10 +63,10 @@ def _summarize(out_dir, reference_csv=REFERENCE_CSV):
         comparisons.append({
             "seed": seed,
             "steps": BUDGET,
-            "memory_ppo_validation_success": float(
+            f"{method}_validation_success": float(
                 result["validation_success"]
             ),
-            "memory_ppo_validation_episodes": int(
+            f"{method}_validation_episodes": int(
                 result["validation_episodes"]
             ),
             "recurrent_ppo_validation_success": (
@@ -75,14 +75,14 @@ def _summarize(out_dir, reference_csv=REFERENCE_CSV):
             "recurrent_ppo_validation_episodes": (
                 reference[seed]["validation_episodes"]
             ),
-            "paired_difference_memory_minus_recurrent": (
+            f"paired_difference_{method}_minus_recurrent": (
                 float(result["validation_success"])
                 - reference[seed]["validation_success"]
             ),
         })
     _write_csv(Path(out_dir) / "comparison.csv", comparisons)
     differences = [
-        row["paired_difference_memory_minus_recurrent"]
+        row[f"paired_difference_{method}_minus_recurrent"]
         for row in comparisons
     ]
     summary = [{
@@ -95,29 +95,29 @@ def _summarize(out_dir, reference_csv=REFERENCE_CSV):
     return comparisons, summary[0]
 
 
-def run(out_dir, reference_csv=REFERENCE_CSV):
+def run(out_dir, reference_csv=REFERENCE_CSV, method="rl2_memory_ppo"):
     os.makedirs(out_dir, exist_ok=True)
     for seed in SEEDS:
         _train_one(
-            "memory_ppo", seed, out_dir,
+            method, seed, out_dir,
             budget=BUDGET, checkpoint_every=CHECKPOINT_EVERY,
         )
-    return _summarize(out_dir, reference_csv)
+    return _summarize(out_dir, reference_csv, method)
 
 
-def timing_test():
+def timing_test(method="rl2_memory_ppo"):
     timings = {}
     with tempfile.TemporaryDirectory(
         prefix="recurrent-memory-v2-timing-"
     ) as out_dir:
         started = time.perf_counter()
         _train_one(
-            "memory_ppo", 0, out_dir,
+            method, 0, out_dir,
             budget=TIMING_STEPS, checkpoint_every=TIMING_STEPS,
         )
         wall_seconds = time.perf_counter() - started
         final_row = _read_csv(
-            Path(out_dir) / "memory_ppo_seed00" / "checkpoints.csv"
+            Path(out_dir) / f"{method}_seed00" / "checkpoints.csv"
         )[-1]
         timings = {
             "wall_seconds": wall_seconds,
@@ -152,21 +152,26 @@ def main():
     )
     parser.add_argument("--reference-csv", default=str(REFERENCE_CSV))
     parser.add_argument("--timing-test", action="store_true")
+    parser.add_argument(
+        "--method",
+        choices=("memory_ppo", "rl2_memory_ppo"),
+        default="rl2_memory_ppo",
+    )
     args = parser.parse_args()
     if args.timing_test:
-        timing_test()
+        timing_test(args.method)
         return
-    comparisons, summary = run(args.out, args.reference_csv)
+    comparisons, summary = run(args.out, args.reference_csv, args.method)
     for row in comparisons:
         print(
-            f"seed={row['seed']} memory_ppo="
-            f"{row['memory_ppo_validation_success']:.3f} "
+            f"seed={row['seed']} {args.method}="
+            f"{row[f'{args.method}_validation_success']:.3f} "
             f"recurrent_ppo="
             f"{row['recurrent_ppo_validation_success']:.3f} "
-            f"diff={row['paired_difference_memory_minus_recurrent']:.3f}"
+            f"diff={row[f'paired_difference_{args.method}_minus_recurrent']:.3f}"
         )
     print(
-        "Paired memory PPO minus recurrent PPO: "
+        f"Paired {args.method} minus recurrent PPO: "
         f"mean={summary['mean_difference']:.4f}, "
         f"median={summary['median_difference']:.4f}, "
         f"sample_sd={summary['sample_sd_difference']:.4f}"

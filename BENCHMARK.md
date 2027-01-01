@@ -152,6 +152,24 @@ memory-only runner writes checkpoints every 100,000 steps and reports paired
 per-seed differences. The new memory-arm run is not included in these
 historical scores; no TEST layouts or v2 parameter changes are involved.
 
+#### RL2-style recurrent memory arm
+
+The hybrid branch adds a separate `rl2_memory_ppo` arm. Its PPO-trained GRU
+input contains the current observation, previous action encoded as a
+one-hot vector, previous reward, and previous termination/truncation status.
+The GRU window is 16 timesteps and starts with left padding. Memory is reset
+at independent episode/layout boundaries. PPO policy and value gradients
+reach the GRU, and recurrent memory is not trained by a separate
+next-observation objective.
+
+This arm is an alternative to the earlier observation-only PPO memory control,
+not a replacement for recurrent PPO or the self-supervised context encoder.
+It should be evaluated separately for procedural generalization and online
+layout adaptation. Independent procedural episodes reset memory; online
+adaptation may preserve memory within a task and switch it only at a task
+boundary. The arm remains configurable alongside ICM/annealing, DIAYN/options,
+competence-based skill selection, and change-triggered EWC/replay.
+
 #### Calibration attempts
 
 These candidate runs are retained to make the one-time tuning history

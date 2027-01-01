@@ -6,7 +6,8 @@ import torch
 from agent import Agent, Config
 from env import GridWorldV2
 from diagnostic_stage35 import RecurrentPPO, _set_seed
-from full_context_ablation_v2 import _episode_seeds, _new_run
+from full_context_ablation_v2 import _episode_seeds, _evaluate, _new_run
+from models import RL2Memory
 from recurrent_memory_ablation_v2 import _reference_scores
 
 
@@ -114,6 +115,86 @@ class PPOTrainedMemoryV2Tests(unittest.TestCase):
             memory_sequences=agent.T(np.asarray(batch["memory_seq"])),
         )
         self.assertEqual(len(agent.ewc), 1)
+
+    def test_rl2_memory_receives_action_reward_and_status(self):
+        agent, env, _, _ = _new_run("memory_ppo", 4)
+        agent.cfg.use_rl2_memory = True
+        agent.enc = RL2Memory(
+            env.obs_dim, env.N_ACTIONS,
+            h_dim=agent.cfg.h_dim,
+            window=agent.cfg.memory_window,
+        )
+        agent.start_episode(env.reset())
+        agent.previous_action = 2
+        agent.previous_reward = -0.25
+        agent.previous_status = 1.0
+        sequence = agent._rl2_window(env.reset())
+
+        self.assertEqual(sequence.shape, (16, env.obs_dim + env.N_ACTIONS + 2))
+        self.assertEqual(sequence[-1, env.obs_dim + 2], 1.0)
+        self.assertEqual(sequence[-1, env.obs_dim + env.N_ACTIONS], -0.25)
+        self.assertEqual(sequence[-1, env.obs_dim + env.N_ACTIONS + 1], 1.0)
+
+    def test_rl2_update_propagates_gradients_and_resets_history(self):
+        agent, _, stream, _ = _new_run("memory_ppo", 5)
+        agent.cfg.use_rl2_memory = True
+        agent.enc = RL2Memory(
+            agent.obs_dim, agent.nA,
+            h_dim=agent.cfg.h_dim,
+            window=agent.cfg.memory_window,
+        )
+        agent.cfg.n_steps = 64
+        batch, high_rollout, stats = agent.collect(stream.policy_env)
+        agent.update(batch, high_rollout, stats)
+
+        gradient = agent.enc.gru.weight_ih_l0.grad
+        self.assertIsNotNone(gradient)
+        self.assertGreater(float(gradient.abs().sum()), 0.0)
+        self.assertLessEqual(len(agent.rl2_history), 15)
+
+    def test_rl2_runner_arm_is_context_free_and_validation_safe(self):
+        agent, _, _, _ = _new_run("rl2_memory_ppo", 8)
+        self.assertTrue(agent.cfg.use_rl2_memory)
+        self.assertFalse(agent.cfg.use_context_input)
+        self.assertEqual(agent.cfg.context_dim, 0)
+        result = _evaluate(
+            agent, episodes_per_layout=1, validation_seeds=(1000,)
+        )
+        self.assertEqual(result["validation_episodes"], 1)
+
+    def test_fixed_and_annealed_curiosity_betas_are_configurable(self):
+        agent, env, _, _ = _new_run("memory_ppo", 6)
+        agent.cfg.use_icm = True
+        agent.cfg.adaptive = False
+        agent.cfg.beta_fixed = 0.01
+        agent.cfg.beta_floor = 0.0
+        agent.cfg.curiosity_schedule = "fixed"
+        agent.total_steps = 500_000
+        agent._update_curiosity_schedule()
+        self.assertAlmostEqual(agent.beta, 0.01)
+
+        agent.cfg.curiosity_schedule = "linear_anneal"
+        agent.cfg.curiosity_anneal_steps = 1_000_000
+        agent.total_steps = 500_000
+        agent._update_curiosity_schedule()
+        self.assertAlmostEqual(agent.beta, 0.005)
+
+    def test_competence_curriculum_selects_untried_then_tracks_progress(self):
+        agent, _, _, _ = _new_run("memory_ppo", 7)
+        agent.cfg.use_competence_curriculum = True
+        agent.cfg.use_diayn = True
+        agent.K = 6
+        agent.skill_competence = {
+            skill: {"attempts": 0, "competence": 0.0, "progress": 0.0}
+            for skill in range(agent.K)
+        }
+
+        selected = agent._select_curriculum_skill()
+        self.assertIn(selected, range(agent.K))
+        agent._update_skill_competence(selected, 1.0)
+        self.assertEqual(agent.skill_competence[selected]["attempts"], 1)
+        self.assertGreater(agent.skill_competence[selected]["competence"], 0.0)
+        self.assertGreater(agent.skill_competence[selected]["progress"], 0.0)
 
     def test_reference_uses_same_seed_500k_recurrent_results(self):
         scores = _reference_scores(

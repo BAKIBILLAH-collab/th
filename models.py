@@ -28,6 +28,28 @@ class PPOTrainedMemory(nn.Module):
         return output[:, -1]
 
 
+class RL2Memory(nn.Module):
+    """RL2-style recurrent memory trained end-to-end by the PPO loss.
+
+    Each timestep contains the observation, previous action, previous reward,
+    and previous termination/truncation status.  The GRU therefore receives
+    the task-conditioning signals used for within-task adaptation.
+    """
+    def __init__(self, obs_dim, n_actions, h_dim=64, window=16):
+        super().__init__()
+        self.window = window
+        self.obs_dim = obs_dim
+        self.n_actions = n_actions
+        input_dim = obs_dim + n_actions + 2
+        self.gru = nn.GRU(input_dim, h_dim, batch_first=True)
+
+    def forward(self, sequences):
+        if sequences.ndim == 2:
+            sequences = sequences.unsqueeze(0)
+        output, _ = self.gru(sequences)
+        return output[:, -1]
+
+
 class EnvContextEncoder(nn.Module):
     """Infer environment context from recent observation/action pairs."""
     def __init__(self, obs_dim, n_actions, context_dim=32):
