@@ -6,6 +6,7 @@ import random
 import statistics
 import tempfile
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +38,11 @@ BUDGET = 1_000_000
 CHECKPOINT_EVERY = 100_000
 CHECKPOINT_SCHEMA = 1
 RUN_OVERRIDES = {
+    "memory_ppo": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_ppo_memory": True,
+    },
     "context_on": {"use_context_input": True},
     "context_off": {"use_context_input": False},
     "full_no_ewc": {
@@ -71,13 +77,17 @@ def _new_run(method, seed):
     train_seeds = _episode_seeds(seed)
     env = GridWorldV2(seed=train_seeds[0], split="train")
     stream = _V2EpisodeStream(env, train_seeds)
+    preset = "ppo" if method == "memory_ppo" else "full"
+    config_overrides = {
+        "context_dim": 32,
+        "n_steps": ROLLOUT_STEPS,
+        "epochs": 4,
+        "minibatch": 128,
+    }
+    config_overrides.update(RUN_OVERRIDES[method])
     config = Config.from_preset(
-        "full",
-        context_dim=32,
-        n_steps=ROLLOUT_STEPS,
-        epochs=4,
-        minibatch=128,
-        **RUN_OVERRIDES[method],
+        preset,
+        **config_overrides,
     )
     agent = Agent(config, env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=seed)
     return agent, env, stream, train_seeds
@@ -104,13 +114,17 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
             for _ in range(episodes_per_layout):
                 obs = env.reset()
                 history = []
+                memory_history = deque(maxlen=15)
                 z = 0
                 option_steps = 0
                 need_skill = True
                 episode_return = 0.0
                 while True:
                     context = _context(agent, history)
-                    h = agent.enc(agent.T(obs))
+                    h = agent._encode_observations(
+                        agent.T(obs),
+                        agent._memory_window(memory_history, obs),
+                    )
                     state = torch.cat([h, context])
                     if need_skill:
                         if agent.cfg.use_hier:
@@ -124,6 +138,9 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                     entropies.append(float(distribution.entropy().item()))
                     next_obs, reward, done, info = env.step(action)
                     episode_return += reward
+                    memory_history.append(
+                        np.asarray(obs, dtype=np.float32).copy()
+                    )
                     history.append((np.asarray(obs, dtype=np.float32).copy(), action))
                     history = history[-16:]
                     option_steps += 1

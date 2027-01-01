@@ -20,9 +20,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Categorical, Normal
 
-from models import (StateEncoder, ScenarioClassifier, ActorCritic, HighLevel, ICM,
+from models import (StateEncoder, PPOTrainedMemory, ScenarioClassifier, ActorCritic, HighLevel, ICM,
                     Discriminator, CuriosityController, EnvContextEncoder,
                     ChangeDetector)
+
+PPO_MEMORY_WINDOW = 16
 
 PRESETS = {
     "ppo":         dict(use_icm=False, use_diayn=False, use_hier=False, adaptive=False, continual="none", context_dim=0),
@@ -53,6 +55,7 @@ class Config:
     h_dim: int = 64
     context_dim: int = 32
     use_context_input: bool = True
+    use_ppo_memory: bool = False
     n_steps: int = 512                # min rollout length per update
     epochs: int = 4
     minibatch: int = 128
@@ -129,16 +132,38 @@ class Agent:
         self.K = cfg.n_skills if cfg.use_diayn else 1
         self.rng = np.random.RandomState(seed)
         c = cfg
-        self.enc = StateEncoder(obs_dim, c.h_dim)
+        memory_only_ppo = (
+            c.use_ppo_memory
+            and c.context_dim == 0
+            and not c.use_icm
+            and not c.use_diayn
+            and not c.use_hier
+            and not c.adaptive
+            and not c.use_count_novelty
+            and not c.use_mcmc
+            and c.continual == "none"
+        )
+        self.enc = (
+            PPOTrainedMemory(obs_dim, c.h_dim)
+            if c.use_ppo_memory else StateEncoder(obs_dim, c.h_dim)
+        )
         self.env_context = (
             EnvContextEncoder(obs_dim, n_actions, c.context_dim)
             if c.context_dim > 0 else None
         )
-        self.ac = ActorCritic(c.h_dim, self.K, n_actions, c.context_dim)
+        self.ac = ActorCritic(
+            c.h_dim, self.K, n_actions, c.context_dim,
+            direct_input=memory_only_ppo,
+        )
         self.high = HighLevel(c.h_dim, self.K, c.context_dim) if c.use_hier else None
         self.icm = ICM(c.h_dim, n_actions) if c.use_icm else None
         self.disc = Discriminator(4, self.K) if c.use_diayn else None
+        unused_classifier_rng = (
+            torch.get_rng_state().clone() if memory_only_ppo else None
+        )
         self.clf = ScenarioClassifier(c.h_dim, n_scen)
+        if unused_classifier_rng is not None:
+            torch.set_rng_state(unused_classifier_rng)
         p = lambda *ms: [q for m in ms for q in m.parameters()]
         low_modules = [self.enc, self.ac]
         if self.icm is not None:
@@ -173,6 +198,7 @@ class Agent:
         self.skill_start = np.zeros(2, np.float32); self.opt_step = 0
         self.ep_ret = 0.0
         self.context_history = deque(maxlen=16)
+        self.memory_history = deque(maxlen=PPO_MEMORY_WINDOW - 1)
         self.episode_history = deque(maxlen=100)
         self.episode_entropy = []
         self.episode_position_counts = {}
@@ -211,6 +237,26 @@ class Agent:
             pairs[row, len(obs) + action] = 1.0
         return pairs
 
+    def _memory_window(self, history, obs):
+        if not self.cfg.use_ppo_memory:
+            return None
+        sequence = np.zeros((PPO_MEMORY_WINDOW, self.obs_dim), dtype=np.float32)
+        values = list(history) + [np.asarray(obs, dtype=np.float32)]
+        values = values[-PPO_MEMORY_WINDOW:]
+        sequence[-len(values):] = values
+        return sequence
+
+    def _encode_observations(self, obs, memory_sequences=None):
+        if not self.cfg.use_ppo_memory:
+            return self.enc(obs)
+        if memory_sequences is None:
+            raise ValueError("PPO-trained memory requires observation windows")
+        sequences = self.T(memory_sequences)
+        if sequences.ndim == 2:
+            sequences = sequences.unsqueeze(0)
+        encoded = self.enc(sequences)
+        return encoded[0] if obs.ndim == 1 else encoded
+
     def current_context(self):
         if self.env_context is None or not self.cfg.use_context_input:
             return torch.zeros(self.cfg.context_dim)
@@ -225,6 +271,7 @@ class Agent:
 
     def start_episode(self, obs):
         self.obs = obs
+        self.memory_history.clear()
         self.need_skill = True
         self.ep_ret = 0.0
         self.episode_entropy.clear()
@@ -239,14 +286,18 @@ class Agent:
 
     def select_skill_eval(self, obs):
         with torch.no_grad():
-            h = self.enc(self.T(obs))
+            h = self._encode_observations(
+                self.T(obs), self._memory_window(self.memory_history, obs)
+            )
             policy_state = torch.cat([h, self.current_context()])
             logits, _ = self.high(policy_state)
             return int(Categorical(logits=logits).sample())
 
     def act_eval(self, obs, z):
         with torch.no_grad():
-            h = self.enc(self.T(obs))
+            h = self._encode_observations(
+                self.T(obs), self._memory_window(self.memory_history, obs)
+            )
             policy_state = torch.cat([h, self.current_context()])
             logits, _ = self.ac(policy_state, self.zoh(z))
             return int(Categorical(logits=logits).sample())
@@ -256,7 +307,9 @@ class Agent:
         c, o = self.cfg, self.obs
         if c.use_hier:
             with torch.no_grad():
-                h = self.enc(self.T(o))
+                h = self._encode_observations(
+                    self.T(o), self._memory_window(self.memory_history, o)
+                )
                 state = torch.cat([h, self.current_context()])
                 logits, v = self.high(state)
                 d = Categorical(logits=logits); z = d.sample()
@@ -279,6 +332,7 @@ class Agent:
             "obs", "nobs", "z", "a", "logp", "v", "r", "done", "truncated",
             "entropy", "low_done", "low_terminated", "bootstrap_v",
             "spos", "opt", "count_novelty", "ctx", "ctx_pairs",
+            "memory_seq", "next_memory_seq",
         ]}
         H = {k: [] for k in [
             "obs", "h", "z", "logp", "v", "terminated", "episode_end",
@@ -292,8 +346,9 @@ class Agent:
             if self.need_skill:
                 self._pick_skill(H); self.need_skill = False
             o = self.obs
+            memory_sequence = self._memory_window(self.memory_history, o)
             with torch.no_grad():
-                h = self.enc(self.T(o))
+                h = self._encode_observations(self.T(o), memory_sequence)
                 context = self.current_context()
                 state = torch.cat([h, context])
                 logits, v = self.ac(state, self.zoh(self.z))
@@ -306,8 +361,15 @@ class Agent:
                 self.context_history, (o, int(a))
             )
             self.observe_context_transition(o, int(a))
+            next_memory_history = deque(
+                self.memory_history, maxlen=PPO_MEMORY_WINDOW - 1
+            )
+            next_memory_history.append(np.asarray(o, dtype=np.float32).copy())
+            next_memory_sequence = self._memory_window(next_memory_history, no)
             with torch.no_grad():
-                next_h = self.enc(self.T(no))
+                next_h = self._encode_observations(
+                    self.T(no), next_memory_sequence
+                )
                 prediction_error = (
                     float(self.icm.intrinsic(h, next_h, torch.as_tensor(int(a))).item())
                     if c.use_icm else 0.0
@@ -318,7 +380,10 @@ class Agent:
             if truncated:
                 with torch.no_grad():
                     next_context = self.current_context()
-                    next_state = torch.cat([self.enc(self.T(no)), next_context])
+                    next_state = torch.cat([
+                        self._encode_observations(self.T(no), next_memory_sequence),
+                        next_context,
+                    ])
                     bootstrap_v = float(
                         self.ac(next_state, self.zoh(self.z))[1]
                     )
@@ -348,8 +413,13 @@ class Agent:
                 getattr(self, "cur_opt", 0),
                 1.0 / math.sqrt(self.episode_position_counts[next_position]),
                 context.numpy().copy(), context_sequence,
+                memory_sequence, next_memory_sequence,
             ]):
                 B[k].append(val)
+            if c.use_ppo_memory:
+                self.memory_history.append(
+                    np.asarray(o, dtype=np.float32).copy()
+                )
             if done:
                 success = float(info["success"])
                 eps_succ.append(success); eps_ret.append(self.ep_ret)
@@ -375,7 +445,13 @@ class Agent:
                 break
         if c.use_hier:
             with torch.no_grad():
-                state = torch.cat([self.enc(self.T(self.obs)), self.current_context()])
+                state = torch.cat([
+                    self._encode_observations(
+                        self.T(self.obs),
+                        self._memory_window(self.memory_history, self.obs),
+                    ),
+                    self.current_context(),
+                ])
                 H["last_v"] = float(self.high(state)[1])
         entropy = float(np.mean(B["entropy"])) if B["entropy"] else 0.0
         stats = dict(succ=float(np.mean(eps_succ)) if eps_succ else 0.0,
@@ -395,6 +471,14 @@ class Agent:
         obs, nobs = self.T(np.array(B["obs"])), self.T(np.array(B["nobs"]))
         ctx = self.T(np.array(B["ctx"]))
         ctx_pairs = self.T(np.array(B["ctx_pairs"]))
+        memory_sequences = (
+            self.T(np.array(B["memory_seq"]))
+            if c.use_ppo_memory else None
+        )
+        next_memory_sequences = (
+            self.T(np.array(B["next_memory_seq"]))
+            if c.use_ppo_memory else None
+        )
         a = self.T(B["a"], torch.long); z = self.T(B["z"], torch.long)
         old_logp = self.T(B["logp"]); r_ext = np.array(B["r"], np.float32)
         r_count = np.asarray(B["count_novelty"], dtype=np.float32)
@@ -404,7 +488,8 @@ class Agent:
         Tn = len(r_ext)
 
         with torch.no_grad():
-            h, hn = self.enc(obs), self.enc(nobs)
+            h = self._encode_observations(obs, memory_sequences)
+            hn = self._encode_observations(nobs, next_memory_sequences)
             r_int_raw = self.icm.intrinsic(h, hn, a).numpy() if c.use_icm else np.zeros(Tn, np.float32)
             if c.use_diayn:
                 din = self.disc_in(nobs[:, :2], spos)
@@ -415,7 +500,13 @@ class Agent:
                 din = None
                 r_div = np.zeros(Tn, np.float32)
                 disc_acc = 0.0
-            last_state = torch.cat([self.enc(self.T(self.obs)), self.current_context()])
+            last_state = torch.cat([
+                self._encode_observations(
+                    self.T(self.obs),
+                    self._memory_window(self.memory_history, self.obs),
+                ),
+                self.current_context(),
+            ])
             last_v = float(self.ac(last_state, self.zoh(self.z))[1])
 
         bootstrap_values = B.get("bootstrap_v")
@@ -444,7 +535,10 @@ class Agent:
         adv_t, ret_t, zoh = self.T(adv), self.T(ret), F.one_hot(z, self.K).float()
         adv_t = (adv_t - adv_t.mean()) / (adv_t.std() + 1e-8)
 
-        self._update_low(obs, nobs, ctx, a, z, zoh, old_logp, adv_t, ret_t, din)
+        self._update_low(
+            obs, nobs, ctx, a, z, zoh, old_logp, adv_t, ret_t, din,
+            memory_sequences, next_memory_sequences,
+        )
         high_advantage_std_pre_norm = np.nan
         if c.use_hier and len(H["obs"]) > 1:
             high_advantage_std_pre_norm = self._update_high(
@@ -454,6 +548,10 @@ class Agent:
         self.recent.append(dict(
             obs=obs.clone(), ctx=ctx.clone(), z=z.clone(),
             H_obs=torch.stack(H["h"]).detach() if H["h"] else None,
+            memory_seq=(
+                memory_sequences.detach().clone()
+                if memory_sequences is not None else None
+            ),
         ))
 
         # --- adaptive coordination
@@ -491,20 +589,30 @@ class Agent:
                 losses.append(float(loss.detach()))
         return float(np.mean(losses)) if losses else 0.0
 
-    def _update_low(self, obs, nobs, ctx, a, z, zoh, old_logp, adv, ret, din):
+    def _update_low(self, obs, nobs, ctx, a, z, zoh, old_logp, adv, ret, din,
+                    memory_sequences=None, next_memory_sequences=None):
         c = self.cfg
         Tn, idx = len(obs), np.arange(len(obs))
         for _ in range(c.epochs):
             self.rng.shuffle(idx)
             for s in range(0, Tn, c.minibatch):
                 m = torch.as_tensor(idx[s:s + c.minibatch])
-                h = self.enc(obs[m])
+                h = self._encode_observations(
+                    obs[m],
+                    memory_sequences[m] if memory_sequences is not None else None,
+                )
                 state = torch.cat([h, ctx[m].detach()], -1)
                 logits, v = self.ac(state, zoh[m]); d = Categorical(logits=logits)
                 ratio = (d.log_prob(a[m]) - old_logp[m]).exp()
                 pg = -torch.min(ratio * adv[m], ratio.clamp(1 - c.clip, 1 + c.clip) * adv[m]).mean()
                 loss = pg + 0.5 * F.mse_loss(v, ret[m]) - c.ent_coef * d.entropy().mean()
-                hn = self.enc(nobs[m])
+                hn = self._encode_observations(
+                    nobs[m],
+                    (
+                        next_memory_sequences[m]
+                        if next_memory_sequences is not None else None
+                    ),
+                )
                 if c.use_icm:
                     inv = F.cross_entropy(self.icm.inverse(torch.cat([h, hn], -1)), a[m])
                     fwd = F.mse_loss(self.icm.predict_next(h.detach(), a[m]), hn.detach())
@@ -614,8 +722,12 @@ class Agent:
 
     def _replay_loss_low(self):
         j = torch.randint(0, len(self.replay["obs"]), (128,))
+        memory_sequences = self.replay.get("memory_seq")
         state = torch.cat([
-            self.enc(self.replay["obs"][j]),
+            self._encode_observations(
+                self.replay["obs"][j],
+                memory_sequences[j] if memory_sequences is not None else None,
+            ),
             self.replay["ctx"][j],
         ], -1)
         logits, _ = self.ac(state, self.replay["zoh"][j])
@@ -628,23 +740,34 @@ class Agent:
         obs = torch.cat([r["obs"] for r in self.recent])
         ctx = torch.cat([r["ctx"] for r in self.recent])
         z = torch.cat([r["z"] for r in self.recent])
+        memory_sequences = (
+            torch.cat([r["memory_seq"] for r in self.recent])
+            if self.cfg.use_ppo_memory else None
+        )
         Hs = [r["H_obs"] for r in self.recent if r["H_obs"] is not None]
         Hobs = torch.cat(Hs) if Hs else None
         if self.cfg.continual == "ewc":
-            self._consolidate(obs, z, ctx, Hobs)
+            self._consolidate(
+                obs, z, ctx, Hobs, memory_sequences=memory_sequences
+            )
         elif self.cfg.continual == "replay":
             j = torch.randperm(len(obs))[:3000]; obs, z = obs[j], z[j]
             ctx = ctx[j]
+            if memory_sequences is not None:
+                memory_sequences = memory_sequences[j]
             with torch.no_grad():
-                state = torch.cat([self.enc(obs), ctx], -1)
+                state = torch.cat([
+                    self._encode_observations(obs, memory_sequences), ctx
+                ], -1)
                 probs = F.softmax(self.ac(state, F.one_hot(z, self.K).float())[0], -1)
                 Hp = F.softmax(self.high(Hobs)[0], -1) if Hobs is not None else None
             self.replay = dict(
                 obs=obs, ctx=ctx, zoh=F.one_hot(z, self.K).float(),
                 probs=probs, Hobs=Hobs, Hprobs=Hp,
+                memory_seq=memory_sequences,
             )
 
-    def _consolidate(self, obs, z, ctx, Hobs, n=200):
+    def _consolidate(self, obs, z, ctx, Hobs, n=200, memory_sequences=None):
         params = self._policy_params()
         fisher = {k: torch.zeros_like(p) for k, p in params.items()}
         for i in torch.randint(0, len(obs), (n,)).tolist():
@@ -652,7 +775,12 @@ class Agent:
             self.ac.zero_grad()
             if self.high is not None:
                 self.high.zero_grad()
-            state = torch.cat([self.enc(obs[i]), ctx[i]], -1)
+            memory_sequence = (
+                memory_sequences[i] if memory_sequences is not None else None
+            )
+            state = torch.cat([
+                self._encode_observations(obs[i], memory_sequence), ctx[i]
+            ], -1)
             lg, _ = self.ac(state, F.one_hot(z[i], self.K).float())
             d = Categorical(logits=lg); d.log_prob(d.sample()).backward()
             if Hobs is not None and self.cfg.use_hier:

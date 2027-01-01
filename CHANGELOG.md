@@ -59,3 +59,10 @@
 - **What:** Added a resumable 500,000-step comparison of context-off full-model runs with EWC disabled and with hierarchy/DIAYN skills disabled. The runner reuses the v2 TRAIN stream and VALIDATION-only evaluation, checkpoints every 100,000 steps, and compares per-seed scores against the saved context-on/off 500,000-step checkpoints. Made flat-policy validation and EWC consolidation safe when no high-level policy exists.
 - **Why:** Isolate EWC and hierarchical skill contributions while keeping context input off in both new arms and preserving the frozen v2 benchmark.
 - **Validation:** `python -m unittest discover -s tests -v` — 41 tests passed; Python compilation and `git diff --check` passed. The run command is provided separately; no new training was started and no TEST layouts were used.
+
+## 2027-01-01 — V2 PPO-trained recurrent memory
+
+- **What:** Added an optional PPO-trained 16-observation GRU memory, direct policy/value heads for the memory-only PPO control, episode-boundary history resets, and sequence-aware rollout, PPO, evaluation, EWC, and replay paths. Added a resumable seeds 0–2, 500,000-step runner with 100,000-step checkpoints and per-seed comparison against saved recurrent-PPO results at 500,000 steps. Documented the matching design and historical reference scores.
+- **Why:** Compare a recurrent policy whose memory is trained by PPO against the recurrent PPO baseline while allowing the remaining full-model components to stay independently configurable.
+- **Timing:** A 5,000-step smoke run plus one 100-episode VALIDATION pass took 75.2 seconds (42.3 seconds training, 27.8 seconds validation). Estimated runtime for three 500,000-step seeds and 15 checkpoint validations is 3.64 hours. The requested 500,000-step comparison was not started.
+- **Validation:** `python -m unittest discover -s tests -v` — 46 tests passed. Focused coverage includes recurrent architecture/initialization parity, PPO gradients into the GRU, episode reset, reference values, and a combined full-model update with EWC consolidation. Python compilation and `git diff --check` passed. No TEST layouts were used and v2 settings/results were not changed.

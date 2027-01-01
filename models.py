@@ -15,6 +15,19 @@ class StateEncoder(nn.Module):
         return self.net(x)
 
 
+class PPOTrainedMemory(nn.Module):
+    """Encode a fixed window of raw observations with a PPO-trained GRU."""
+    def __init__(self, obs_dim, h_dim=64):
+        super().__init__()
+        self.gru = nn.GRU(obs_dim, h_dim, batch_first=True)
+
+    def forward(self, observations):
+        if observations.ndim == 2:
+            observations = observations.unsqueeze(0)
+        output, _ = self.gru(observations)
+        return output[:, -1]
+
+
 class EnvContextEncoder(nn.Module):
     """Infer environment context from recent observation/action pairs."""
     def __init__(self, obs_dim, n_actions, context_dim=32):
@@ -129,13 +142,19 @@ class ScenarioNet(nn.Module):
 
 class ActorCritic(nn.Module):
     """3A. PPO actor-critic, conditioned on skill z (one-hot)."""
-    def __init__(self, h_dim, n_skills, n_actions, context_dim=32):
+    def __init__(self, h_dim, n_skills, n_actions, context_dim=32,
+                 direct_input=False):
         super().__init__()
-        self.trunk = nn.Sequential(nn.Linear(h_dim + context_dim + n_skills, 128), nn.Tanh(), nn.Linear(128, 128), nn.Tanh())
-        self.pi, self.v = nn.Linear(128, n_actions), nn.Linear(128, 1)
+        if direct_input:
+            self.trunk = nn.Identity()
+            output_dim = h_dim
+        else:
+            self.trunk = nn.Sequential(nn.Linear(h_dim + context_dim + n_skills, 128), nn.Tanh(), nn.Linear(128, 128), nn.Tanh())
+            output_dim = 128
+        self.pi, self.v = nn.Linear(output_dim, n_actions), nn.Linear(output_dim, 1)
 
     def forward(self, h, z_oh):
-        x = self.trunk(torch.cat([h, z_oh], -1))
+        x = h if isinstance(self.trunk, nn.Identity) else self.trunk(torch.cat([h, z_oh], -1))
         return self.pi(x), self.v(x).squeeze(-1)
 
 
