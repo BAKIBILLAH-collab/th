@@ -827,10 +827,7 @@ def _train_one(method, seed, out_dir, budget=BUDGET,
             started = time.perf_counter()
             batch, high_rollout, stats = agent.collect(
                 stream.policy_env,
-                stop_at_limit=(
-                    target_step == budget
-                    and budget - agent.total_steps <= ROLLOUT_STEPS
-                ),
+                stop_at_limit=True,
             )
             stats = agent.update(batch, high_rollout, stats)
             train_seconds += time.perf_counter() - started

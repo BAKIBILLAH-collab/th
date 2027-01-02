@@ -16,6 +16,15 @@ from full_context_ablation_v2 import (
 
 
 class FullContextAblationV2Tests(unittest.TestCase):
+    def test_hierarchical_rollout_can_stop_at_exact_limit(self):
+        agent, _, stream, _ = _new_run("H2", 0)
+        agent.cfg.n_steps = 64
+        batch, _, _ = agent.collect(
+            stream.policy_env,
+            stop_at_limit=True,
+        )
+        self.assertEqual(len(batch["obs"]), 64)
+
     def test_arms_share_initial_parameters_and_training_layout_order(self):
         on_agent, on_env, _, on_seeds = _new_run("context_on", 0)
         off_agent, off_env, _, off_seeds = _new_run("context_off", 0)
