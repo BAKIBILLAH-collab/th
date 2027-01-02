@@ -1,0 +1,51 @@
+{
+  "commit": "ebd04b00e487fea2670843ebc9d0719f8cf902bf",
+  "branch": "hybrid-recurrent-ppo",
+  "budget": 500000,
+  "seeds": [0, 1, 2],
+  "checkpoint_every": 100000,
+  "validation_layout_count": 50,
+  "validation_episodes_per_checkpoint": 100,
+  "test_layouts_used": false,
+  "environment": "GridWorldV2",
+  "common": {
+    "size": 12,
+    "obstacles": 15,
+    "minimum_path": 6,
+    "max_steps": 70,
+    "observation_dim": 52,
+    "learning_rate": 0.0005,
+    "ppo_epochs": 4,
+    "minibatch": 128,
+    "gamma": 0.99,
+    "lambda": 0.95,
+    "clip": 0.2,
+    "entropy_coef": 0.01,
+    "hidden_dim": 64,
+    "history_length": 16
+  },
+  "R0": {
+    "implementation": "RecurrentPPO",
+    "memory_input": "16 raw observations",
+    "policy_value_heads": "direct",
+    "icm": false,
+    "diayn": false,
+    "hierarchy": false,
+    "adaptive_curiosity": false,
+    "competence_curriculum": false,
+    "ewc": false,
+    "replay": false
+  },
+  "R1": {
+    "implementation": "windowed recurrent PPO with PPO-trained GRU memory",
+    "memory_input": "observation, previous action, previous reward, previous termination/status",
+    "history_length": 16,
+    "icm": false,
+    "diayn": false,
+    "hierarchy": false,
+    "adaptive_curiosity": false,
+    "competence_curriculum": false,
+    "ewc": false,
+    "replay": false
+  }
+}

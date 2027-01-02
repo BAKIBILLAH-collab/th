@@ -132,6 +132,44 @@ Per-seed scores, summaries, and the paired interval are saved in
 validation and rollout logs for seeds 3–9 are in their method/seed folders.
 Training checkpoints are retained locally to support resume.
 
+#### PPO-trained observation memory ablation
+
+The `use_ppo_memory` agent option replaces the feed-forward state encoder with
+a GRU over a left-zero-padded window of the most recent 16 raw observations.
+The PPO policy and value losses backpropagate through the GRU; the memory is
+reset at each episode boundary. The memory-only comparison uses the recurrent
+PPO baseline's 64-unit GRU, direct linear policy/value heads, PPO optimizer
+settings, rollout length, TRAIN layout stream, and VALIDATION protocol. Its
+initial GRU and output-head parameters are seeded to match the recurrent PPO
+implementation. Unlike the full model's separate context encoder, this memory
+is trained end-to-end by PPO and receives no observation/action-pair
+prediction objective.
+
+The 500,000-step baseline VALIDATION scores to compare against are 28%, 44%,
+and 32% for seeds 0, 1, and 2 respectively (100 episodes per seed), from
+`diagnostics/benchmark_v2_followup/extended_checkpoints.csv`. The resumable
+memory-only runner writes checkpoints every 100,000 steps and reports paired
+per-seed differences. The new memory-arm run is not included in these
+historical scores; no TEST layouts or v2 parameter changes are involved.
+
+#### RL2-style recurrent memory arm
+
+The hybrid branch adds a separate `rl2_memory_ppo` arm. Its PPO-trained GRU
+input contains the current observation, previous action encoded as a
+one-hot vector, previous reward, and previous termination/truncation status.
+The GRU window is 16 timesteps and starts with left padding. Memory is reset
+at independent episode/layout boundaries. PPO policy and value gradients
+reach the GRU, and recurrent memory is not trained by a separate
+next-observation objective.
+
+This arm is an alternative to the earlier observation-only PPO memory control,
+not a replacement for recurrent PPO or the self-supervised context encoder.
+It should be evaluated separately for procedural generalization and online
+layout adaptation. Independent procedural episodes reset memory; online
+adaptation may preserve memory within a task and switch it only at a task
+boundary. The arm remains configurable alongside ICM/annealing, DIAYN/options,
+competence-based skill selection, and change-triggered EWC/replay.
+
 #### Calibration attempts
 
 These candidate runs are retained to make the one-time tuning history

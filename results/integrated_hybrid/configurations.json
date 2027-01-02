@@ -1,0 +1,72 @@
+{
+  "commit": "ebd04b0",
+  "test_layouts_used": false,
+  "common": {
+    "budget_for_screening": 500000,
+    "smoke_budget": 5000,
+    "seeds": [0, 1, 2],
+    "checkpoint_every": 100000,
+    "validation_layout_count": 50,
+    "validation_episodes": 100,
+    "lr": 0.0005,
+    "epochs": 4,
+    "minibatch": 128,
+    "gamma": 0.99,
+    "lambda": 0.95,
+    "clip": 0.2,
+    "entropy_coef": 0.01,
+    "hidden_dim": 64,
+    "gru_window": 16
+  },
+  "H0": {
+    "icm": false,
+    "diayn": false,
+    "hierarchy": false,
+    "competence_curriculum": false,
+    "continual": "none",
+    "implementation": "existing RecurrentPPO"
+  },
+  "H1_fixed": {
+    "icm": "fixed",
+    "beta": 0.01,
+    "icm_representation": "isolated",
+    "diayn": false,
+    "hierarchy": false,
+    "continual": "none"
+  },
+  "H1_annealed": {
+    "icm": "linear_anneal",
+    "initial_beta": 0.01,
+    "beta_floor": 0,
+    "anneal_steps": 500000,
+    "icm_representation": "isolated",
+    "diayn": false,
+    "hierarchy": false,
+    "continual": "none"
+  },
+  "H2": {
+    "icm": "fixed",
+    "beta": 0.01,
+    "icm_representation": "isolated",
+    "diayn": true,
+    "hierarchy": true,
+    "competence_curriculum": false,
+    "continual": "none"
+  },
+  "H3": {
+    "icm": "fixed",
+    "beta": 0.01,
+    "icm_representation": "isolated",
+    "diayn": true,
+    "hierarchy": true,
+    "competence_curriculum": true,
+    "curriculum_epsilon": 0.1,
+    "continual": "none"
+  },
+  "H4": {
+    "inherits": "H3",
+    "continual_modes": ["none", "ewc", "replay", "ewc_plus_replay"],
+    "dynamic_layout_switch": "unannounced",
+    "change_detector": "prediction-error and return drop"
+  }
+}

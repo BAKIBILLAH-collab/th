@@ -6,6 +6,9 @@ import random
 import statistics
 import tempfile
 import time
+import json
+import math
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +39,256 @@ SEEDS = (0, 1, 2)
 BUDGET = 1_000_000
 CHECKPOINT_EVERY = 100_000
 CHECKPOINT_SCHEMA = 1
+RUN_OVERRIDES = {
+    "H0": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": False,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+    },
+    "H1_fixed": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+    },
+    "H1_annealed": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "linear_anneal",
+        "curiosity_anneal_steps": 500000,
+        "beta_floor": 0.0,
+        "icm_representation": "isolated",
+    },
+    "H2": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "linear_anneal",
+        "curiosity_anneal_steps": 500000,
+        "beta_floor": 0.0,
+        "icm_representation": "isolated",
+        "use_competence_curriculum": False,
+    },
+    "H3": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "linear_anneal",
+        "curiosity_anneal_steps": 500000,
+        "beta_floor": 0.0,
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "H4_none": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "H4_ewc": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "ewc",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "H4_replay": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "replay",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "H4_both": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_r0_backbone": True,
+        "use_rl2_memory": False,
+        "use_ppo_memory": False,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "ewc",
+        "use_count_novelty": False,
+        "use_replay": True,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "memory_ppo": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_ppo_memory": True,
+    },
+    "rl2_memory_ppo": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "memory_window": 16,
+    },
+    "R1": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": False,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+    },
+    "R2": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": True,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+    },
+    "R3": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": True,
+        "use_diayn": False,
+        "use_hier": False,
+        "adaptive": False,
+        "continual": "none",
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "linear_anneal",
+        "curiosity_anneal_steps": 500_000,
+        "beta_floor": 0.0,
+        "icm_representation": "isolated",
+    },
+    "R4a": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": False,
+    },
+    "R4b": {
+        "context_dim": 0,
+        "use_context_input": False,
+        "use_rl2_memory": True,
+        "use_icm": True,
+        "use_diayn": True,
+        "use_hier": True,
+        "adaptive": False,
+        "continual": "none",
+        "use_count_novelty": False,
+        "beta_fixed": 0.01,
+        "curiosity_schedule": "fixed",
+        "icm_representation": "isolated",
+        "use_competence_curriculum": True,
+        "curriculum_epsilon": 0.1,
+    },
+    "context_on": {"use_context_input": True},
+    "context_off": {"use_context_input": False},
+    "full_no_ewc": {
+        "use_context_input": False,
+        "continual": "none",
+    },
+    "full_no_hierarchy_skills": {
+        "use_context_input": False,
+        "use_hier": False,
+        "use_diayn": False,
+    },
+}
 LAYOUT_SIGNATURE = (
     DEFAULT_SIZE,
     DEFAULT_N_OBSTACLES,
@@ -52,19 +305,30 @@ def _episode_seeds(seed):
 
 
 def _new_run(method, seed):
-    if method not in METHODS:
+    if method not in RUN_OVERRIDES:
         raise ValueError(f"Unknown ablation arm: {method}")
     _set_seed(seed)
     train_seeds = _episode_seeds(seed)
     env = GridWorldV2(seed=train_seeds[0], split="train")
     stream = _V2EpisodeStream(env, train_seeds)
+    preset = (
+        "ppo"
+        if method in (
+            "memory_ppo", "rl2_memory_ppo", "R1", "R2", "R3",
+            "H0", "H1_fixed", "H1_annealed",
+        )
+        else "full"
+    )
+    config_overrides = {
+        "context_dim": 32,
+        "n_steps": ROLLOUT_STEPS,
+        "epochs": 4,
+        "minibatch": 128,
+    }
+    config_overrides.update(RUN_OVERRIDES[method])
     config = Config.from_preset(
-        "full",
-        context_dim=32,
-        use_context_input=(method == "context_on"),
-        n_steps=ROLLOUT_STEPS,
-        epochs=4,
-        minibatch=128,
+        preset,
+        **config_overrides,
     )
     agent = Agent(config, env.obs_dim, env.N_ACTIONS, env.N_SCENARIOS, seed=seed)
     return agent, env, stream, train_seeds
@@ -79,29 +343,137 @@ def _context(agent, history):
 
 
 @torch.no_grad()
+def _evaluate_layout(agent, layout_seed, split="train", episodes=10):
+    """Evaluate one explicit layout without policy or memory parameter updates."""
+    python_rng = random.getstate()
+    numpy_rng = np.random.get_state()
+    torch_rng = torch.get_rng_state().clone()
+    agent_rng = agent.rng.get_state()
+    r0_history = deque(agent.r0_history)
+    rl2_history = deque(agent.rl2_history)
+    previous_action = agent.previous_action
+    previous_reward = agent.previous_reward
+    previous_status = agent.previous_status
+    successes, returns = [], []
+    try:
+        env = GridWorldV2(seed=layout_seed, split=split)
+        if agent.cfg.use_r0_backbone:
+            agent.r0_history.clear()
+        if agent.cfg.use_rl2_memory:
+            agent.rl2_history.clear()
+            agent.previous_action = 0
+            agent.previous_reward = 0.0
+            agent.previous_status = 0.0
+        for _ in range(episodes):
+            obs = env.reset()
+            episode_return = 0.0
+            while True:
+                if agent.cfg.use_r0_backbone:
+                    memory_sequence = agent._r0_window(
+                        agent.r0_history, obs
+                    )
+                elif agent.cfg.use_rl2_memory:
+                    memory_sequence = agent._rl2_window(obs)
+                else:
+                    memory_sequence = None
+                h = agent._encode_observations(
+                    agent.T(obs), memory_sequence
+                )
+                if agent.cfg.use_hier:
+                    high_logits, _ = agent.high(h)
+                    skill = int(Categorical(logits=high_logits).sample().item())
+                else:
+                    skill = 0
+                logits, _ = agent.ac(h, agent.zoh(skill))
+                action = int(Categorical(logits=logits).sample().item())
+                next_obs, reward, done, info = env.step(action)
+                episode_return += reward
+                if agent.cfg.use_r0_backbone:
+                    agent.r0_history.append(
+                        np.asarray(obs, dtype=np.float32).copy()
+                    )
+                obs = next_obs
+                if done:
+                    successes.append(float(info["success"]))
+                    returns.append(float(episode_return))
+                    break
+        return {
+            "layout_seed": layout_seed,
+            "success": float(np.mean(successes)),
+            "return": float(np.mean(returns)),
+            "episodes": len(successes),
+        }
+    finally:
+        random.setstate(python_rng)
+        np.random.set_state(numpy_rng)
+        torch.set_rng_state(torch_rng)
+        agent.rng.set_state(agent_rng)
+        agent.r0_history = r0_history
+        agent.rl2_history = rl2_history
+        agent.previous_action = previous_action
+        agent.previous_reward = previous_reward
+        agent.previous_status = previous_status
+
+
+@torch.no_grad()
 def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
     python_rng = random.getstate()
     numpy_rng = np.random.get_state()
     torch_rng = torch.get_rng_state().clone()
     agent_rng = agent.rng.get_state()
+    rl2_history = deque(agent.rl2_history)
+    r0_history = deque(agent.r0_history)
+    previous_action = agent.previous_action
+    previous_reward = agent.previous_reward
+    previous_status = agent.previous_status
     successes, returns, entropies = [], [], []
+    per_layout_success = {}
     try:
         for seed in validation_seeds:
             env = GridWorldV2(seed=seed, split="validation")
+            layout_successes = []
+            if agent.cfg.use_rl2_memory:
+                agent.rl2_history.clear()
+                agent.previous_action = 0
+                agent.previous_reward = 0.0
+                agent.previous_status = 0.0
+            if agent.cfg.use_r0_backbone:
+                agent.r0_history.clear()
             for _ in range(episodes_per_layout):
                 obs = env.reset()
                 history = []
+                memory_history = deque(maxlen=15)
+                if agent.cfg.use_rl2_memory:
+                    agent.rl2_history.clear()
+                    agent.previous_action = 0
+                    agent.previous_reward = 0.0
+                    agent.previous_status = 0.0
+                if agent.cfg.use_r0_backbone:
+                    agent.r0_history.clear()
                 z = 0
                 option_steps = 0
                 need_skill = True
                 episode_return = 0.0
                 while True:
                     context = _context(agent, history)
-                    h = agent.enc(agent.T(obs))
+                    if agent.cfg.use_rl2_memory:
+                        memory_sequence = agent._rl2_window(obs)
+                    elif agent.cfg.use_r0_backbone:
+                        memory_sequence = agent._r0_window(
+                            agent.r0_history, obs
+                        )
+                    else:
+                        memory_sequence = agent._memory_window(
+                            memory_history, obs
+                        )
+                    h = agent._encode_observations(
+                        agent.T(obs), memory_sequence
+                    )
                     state = torch.cat([h, context])
                     if need_skill:
-                        high_logits, _ = agent.high(state)
-                        z = int(Categorical(logits=high_logits).sample().item())
+                        if agent.cfg.use_hier:
+                            high_logits, _ = agent.high(state)
+                            z = int(Categorical(logits=high_logits).sample().item())
                         option_steps = 0
                         need_skill = False
                     logits, _ = agent.ac(state, agent.zoh(z))
@@ -110,6 +482,36 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                     entropies.append(float(distribution.entropy().item()))
                     next_obs, reward, done, info = env.step(action)
                     episode_return += reward
+                    if agent.cfg.use_rl2_memory:
+                        feature = np.zeros(
+                            (agent.obs_dim + agent.nA + 2,), dtype=np.float32
+                        )
+                        feature[:agent.obs_dim] = np.asarray(
+                            obs, dtype=np.float32
+                        )
+                        feature[
+                            agent.obs_dim + agent.previous_action
+                        ] = 1.0
+                        feature[agent.obs_dim + agent.nA] = (
+                            agent.previous_reward
+                        )
+                        feature[agent.obs_dim + agent.nA + 1] = (
+                            agent.previous_status
+                        )
+                        agent.rl2_history.append(feature)
+                        agent.previous_action = int(action)
+                        agent.previous_reward = float(reward)
+                        agent.previous_status = float(
+                            done or bool(info.get("truncated", False))
+                        )
+                    elif agent.cfg.use_r0_backbone:
+                        agent.r0_history.append(
+                            np.asarray(obs, dtype=np.float32).copy()
+                        )
+                    else:
+                        memory_history.append(
+                            np.asarray(obs, dtype=np.float32).copy()
+                        )
                     history.append((np.asarray(obs, dtype=np.float32).copy(), action))
                     history = history[-16:]
                     option_steps += 1
@@ -118,8 +520,9 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
                         successes.append(float(info["success"]))
                         returns.append(float(episode_return))
                         break
-                    if option_steps >= agent.cfg.option_len:
+                    if agent.cfg.use_hier and option_steps >= agent.cfg.option_len:
                         need_skill = True
+            per_layout_success[str(seed)] = float(np.mean(layout_successes))
         expected = len(validation_seeds) * episodes_per_layout
         if len(successes) != expected:
             raise RuntimeError(
@@ -130,11 +533,17 @@ def _evaluate(agent, episodes_per_layout=2, validation_seeds=VALIDATION_SEEDS):
         np.random.set_state(numpy_rng)
         torch.set_rng_state(torch_rng)
         agent.rng.set_state(agent_rng)
+        agent.rl2_history = rl2_history
+        agent.r0_history = r0_history
+        agent.previous_action = previous_action
+        agent.previous_reward = previous_reward
+        agent.previous_status = previous_status
     return {
         "validation_success": float(np.mean(successes)),
         "validation_return": float(np.mean(returns)),
         "validation_entropy": float(np.mean(entropies)),
         "validation_episodes": len(successes),
+        "validation_per_layout_success": json.dumps(per_layout_success),
     }
 
 
@@ -157,6 +566,26 @@ def _checkpoint_payload(method, seed, budget, checkpoint_every, agent, env,
         "python_rng": random.getstate(),
         "numpy_rng": np.random.get_state(),
         "torch_rng": torch.get_rng_state(),
+        "cuda_rng": (
+            torch.cuda.get_rng_state_all()
+            if torch.cuda.is_available() else None
+        ),
+        "runtime_state": agent.runtime_state_dict(),
+        "optimizer_states": {
+            "low": agent.opt.state_dict(),
+            "context": (
+                agent.opt_context.state_dict()
+                if agent.opt_context is not None else None
+            ),
+            "high": (
+                agent.opt_high.state_dict()
+                if agent.opt_high is not None else None
+            ),
+            "controller": (
+                agent.opt_ctrl.state_dict()
+                if agent.opt_ctrl is not None else None
+            ),
+        },
     }
 
 
@@ -190,11 +619,57 @@ def _load_checkpoint(path, method, seed, budget, checkpoint_every):
     random.setstate(payload["python_rng"])
     np.random.set_state(payload["numpy_rng"])
     torch.set_rng_state(payload["torch_rng"])
+    if payload.get("cuda_rng") is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(payload["cuda_rng"])
     env = payload["environment"]
     stream = _V2EpisodeStream(env, payload["train_seeds"])
     stream._index = payload["stream_index"]
     stream._has_reset = payload["stream_has_reset"]
-    return payload["agent"], env, stream, payload["train_seeds"], payload
+    agent = payload["agent"]
+    runtime = payload.get("runtime_state")
+    if runtime is not None:
+        agent.total_steps = int(runtime["total_steps"])
+        agent.beta = float(runtime["beta"])
+        agent.int_std = runtime["int_std"]
+        agent.count_std = runtime["count_std"]
+        agent.icm_ema = runtime["icm_ema"]
+        agent.memory_history = deque(runtime["memory_history"], maxlen=15)
+        agent.r0_history = deque(
+            runtime.get("r0_history", []),
+            maxlen=max(0, agent.cfg.memory_window - 1),
+        )
+        agent.rl2_history = deque(
+            runtime["rl2_history"], maxlen=max(0, agent.cfg.memory_window - 1)
+        )
+        agent.previous_action = int(runtime["previous_action"])
+        agent.previous_reward = float(runtime["previous_reward"])
+        agent.previous_status = float(runtime["previous_status"])
+        agent.skill_competence = {
+            int(k): dict(v) for k, v in runtime["skill_competence"].items()
+        }
+        agent._episode_skill_history = list(
+            runtime["episode_skill_history"]
+        )
+        agent.last_stats = dict(runtime.get("last_stats", {}))
+        agent.ewc = runtime["ewc"]
+        agent.replay = runtime["replay"]
+    optimizer_states = payload.get("optimizer_states")
+    if optimizer_states is not None:
+        if optimizer_states["low"] is not None:
+            agent.opt.load_state_dict(optimizer_states["low"])
+        if (
+            optimizer_states["context"] is not None
+            and agent.opt_context is not None
+        ):
+            agent.opt_context.load_state_dict(optimizer_states["context"])
+        if optimizer_states["high"] is not None and agent.opt_high is not None:
+            agent.opt_high.load_state_dict(optimizer_states["high"])
+        if (
+            optimizer_states["controller"] is not None
+            and agent.opt_ctrl is not None
+        ):
+            agent.opt_ctrl.load_state_dict(optimizer_states["controller"])
+    return agent, env, stream, payload["train_seeds"], payload
 
 
 def _read_csv(path):
@@ -238,13 +713,64 @@ def _checkpoint_row(agent, method, seed, train_seconds, eval_seconds):
     started = time.perf_counter()
     validation = _evaluate(agent)
     eval_seconds += time.perf_counter() - started
+    last_stats = getattr(agent, "last_stats", {})
     return {
         "method": method,
         "seed": seed,
         "steps": agent.total_steps,
         "final_100_train_success": float(np.mean([episode[0] for episode in recent])),
+        "final_100_train_return": float(
+            np.mean([episode[1] for episode in recent])
+        ),
         "train_seconds_since_start": train_seconds,
         "validation_seconds_since_start": eval_seconds,
+        "raw_icm_prediction_error": last_stats.get(
+            "raw_icm_prediction_error", 0.0
+        ),
+        "normalized_intrinsic_reward": last_stats.get(
+            "normalized_icm_reward", 0.0
+        ),
+        "beta": last_stats.get("beta", agent.beta),
+        "beta_scaled_intrinsic_reward": last_stats.get(
+            "beta_scaled_icm_reward", 0.0
+        ),
+        "intrinsic_extrinsic_ratio": last_stats.get(
+            "intrinsic_extrinsic_ratio", 0.0
+        ),
+        "mean_abs_external_reward": last_stats.get(
+            "mean_abs_external_reward", 0.0
+        ),
+        "mean_abs_beta_scaled_icm": last_stats.get(
+            "mean_abs_beta_scaled_icm", 0.0
+        ),
+        "diayn_reward": last_stats.get("diayn_reward", 0.0),
+        "total_training_reward": last_stats.get(
+            "total_training_reward", 0.0
+        ),
+        "low_ppo_approx_kl": last_stats.get("low_ppo_approx_kl", 0.0),
+        "high_ppo_approx_kl": last_stats.get("high_ppo_approx_kl", 0.0),
+        "policy_entropy": last_stats.get("low_policy_entropy", 0.0),
+        "ppo_policy_loss": last_stats.get("ppo_policy_loss", 0.0),
+        "ppo_value_loss": last_stats.get("ppo_value_loss", 0.0),
+        "clip_fraction": last_stats.get("clip_fraction", 0.0),
+        "explained_variance": last_stats.get("explained_variance", 0.0),
+        "discriminator_loss": last_stats.get(
+            "discriminator_loss", 0.0
+        ),
+        "external_reward": last_stats.get("mean_external_reward", 0.0),
+        "episode_length": last_stats.get("episode_length", 0.0),
+        "icm_representation": last_stats.get(
+            "icm_representation", "off"
+        ),
+        "skill_counts": json.dumps(
+            last_stats.get("skill_counts", {}), sort_keys=True
+        ),
+        "skill_competence": json.dumps(
+            last_stats.get("skill_competence", {}), sort_keys=True
+        ),
+        "skill_progress": json.dumps(
+            last_stats.get("skill_progress", {}), sort_keys=True
+        ),
         **validation,
     }
 
@@ -301,10 +827,7 @@ def _train_one(method, seed, out_dir, budget=BUDGET,
             started = time.perf_counter()
             batch, high_rollout, stats = agent.collect(
                 stream.policy_env,
-                stop_at_limit=(
-                    target_step == budget
-                    and budget - agent.total_steps <= ROLLOUT_STEPS
-                ),
+                stop_at_limit=True,
             )
             stats = agent.update(batch, high_rollout, stats)
             train_seconds += time.perf_counter() - started
@@ -326,6 +849,40 @@ def _train_one(method, seed, out_dir, budget=BUDGET,
                 "entropy": stats["action_entropy"],
                 "mean_beta": stats["beta"],
                 "context_loss": stats["context_loss"],
+                "external_reward": stats.get("mean_external_reward", 0.0),
+                "raw_icm_prediction_error": stats.get(
+                    "raw_icm_prediction_error", 0.0
+                ),
+                "normalized_intrinsic_reward": stats.get(
+                    "normalized_icm_reward", 0.0
+                ),
+                "beta_scaled_intrinsic_reward": stats.get(
+                    "beta_scaled_icm_reward", 0.0
+                ),
+                "intrinsic_extrinsic_ratio": stats.get(
+                    "intrinsic_extrinsic_ratio", 0.0
+                ),
+                "diayn_reward": stats.get("diayn_reward", 0.0),
+                "total_training_reward": stats.get(
+                    "total_training_reward", 0.0
+                ),
+                "low_ppo_approx_kl": stats.get("low_ppo_approx_kl", 0.0),
+                "high_ppo_approx_kl": stats.get("high_ppo_approx_kl", 0.0),
+                "icm_representation": stats.get(
+                    "icm_representation", "off"
+                ),
+                "skill_counts": json.dumps(
+                    stats.get("skill_counts", {}),
+                    sort_keys=True,
+                ),
+                "skill_competence": json.dumps(
+                    stats.get("skill_competence", {}),
+                    sort_keys=True,
+                ),
+                "skill_progress": json.dumps(
+                    stats.get("skill_progress", {}),
+                    sort_keys=True,
+                ),
             })
 
         row = _checkpoint_row(

@@ -1,0 +1,7 @@
+{
+  "seed": 0,
+  "forward_logits_match": true,
+  "forward_value_match": true,
+  "initialization_match": true,
+  "settings_match": true
+}

@@ -53,3 +53,41 @@
 - **Why:** Isolate whether consuming the inferred context representation helps the full model, while controlling for architecture, auxiliary encoder training, and seed-specific layout stream.
 - **Timing:** A 5,000-step-per-arm timing run with 100 VALIDATION episodes per arm took 35.0 seconds context-on (20.2 s training, 11.9 s validation) and 19.9 seconds context-off (14.6 s training, 5.2 s validation). Estimated total for six 1M-step runs and 60 checkpoint validations: 5.95 hours. The requested full comparison was not started.
 - **Validation:** `python -m unittest discover -s tests -v` — 38 tests passed; Python compilation and `git diff --check` passed. The timing run completed both arms at exactly 5,000 steps. No benchmark parameters were changed and no TEST layouts were used.
+
+## 2026-12-30 — V2 full-model component ablations
+
+- **What:** Added a resumable 500,000-step comparison of context-off full-model runs with EWC disabled and with hierarchy/DIAYN skills disabled. The runner reuses the v2 TRAIN stream and VALIDATION-only evaluation, checkpoints every 100,000 steps, and compares per-seed scores against the saved context-on/off 500,000-step checkpoints. Made flat-policy validation and EWC consolidation safe when no high-level policy exists.
+- **Why:** Isolate EWC and hierarchical skill contributions while keeping context input off in both new arms and preserving the frozen v2 benchmark.
+- **Validation:** `python -m unittest discover -s tests -v` — 41 tests passed; Python compilation and `git diff --check` passed. The run command is provided separately; no new training was started and no TEST layouts were used.
+
+## 2027-01-01 — V2 PPO-trained recurrent memory
+
+- **What:** Added an optional PPO-trained 16-observation GRU memory, direct policy/value heads for the memory-only PPO control, episode-boundary history resets, and sequence-aware rollout, PPO, evaluation, EWC, and replay paths. Added a resumable seeds 0–2, 500,000-step runner with 100,000-step checkpoints and per-seed comparison against saved recurrent-PPO results at 500,000 steps. Documented the matching design and historical reference scores.
+- **Why:** Compare a recurrent policy whose memory is trained by PPO against the recurrent PPO baseline while allowing the remaining full-model components to stay independently configurable.
+- **Timing:** A 5,000-step smoke run plus one 100-episode VALIDATION pass took 75.2 seconds (42.3 seconds training, 27.8 seconds validation). Estimated runtime for three 500,000-step seeds and 15 checkpoint validations is 3.64 hours. The requested 500,000-step comparison was not started.
+- **Validation:** `python -m unittest discover -s tests -v` — 46 tests passed. Focused coverage includes recurrent architecture/initialization parity, PPO gradients into the GRU, episode reset, reference values, and a combined full-model update with EWC consolidation. Python compilation and `git diff --check` passed. No TEST layouts were used and v2 settings/results were not changed.
+
+## 2027-01-01 — Hybrid branch: RL2-style memory, curiosity controls, and curricula
+
+- **What:** Added a separate `RL2Memory` GRU variant whose 16-step input contains observation, previous action, previous reward, and termination/truncation status. Added configurable fixed or linear-annealed ICM beta, per-update reward-component logging, competence-progress skill selection, and RL2-compatible rollout/PPO/EWC/replay paths. Added the `rl2_memory_ppo` arm to the resumable runner and focused tests for action/reward/status inputs, PPO gradient flow, episode reset, curiosity schedules, and curriculum selection.
+- **Why:** Build the recurrent memory backbone incrementally while keeping observation-only memory, the self-supervised context encoder, recurrent PPO, feedforward PPO, ICM, DIAYN/options, and continual adaptation as independently testable controls.
+- **Validation:** `python -m unittest discover -s tests -v` — 51 tests passed. The 5,000-step RL2 smoke run plus one 100-episode VALIDATION pass took 64.5 seconds (35.4 seconds training, 24.4 seconds validation); estimated runtime for three 500,000-step seeds and 15 checkpoint validations is 3.06 hours. Python compilation and `git diff --check` passed. No TEST layouts were used.
+- **Scope:** E3B is not added as an interchangeable ICM bonus because it requires a validated controllability/state-covariance formulation. Automatic environment-generation and MCMC extensions are deferred until the core memory and curiosity ablations establish a tested benefit.
+
+## 2027-01-01 — Pre-training audit blockers
+
+- **What:** Fixed first-ever and episode-transition RL2 status semantics; integrated competence preferences into the high-level categorical distribution and stored the exact rollout bias for PPO ratios; added isolated/shared ICM representation control; added explicit R0-R4b runner configurations; exported reward, KL, entropy, skill, competence and progress statistics; and extended checkpoint payloads with runtime history, optimizer state, RNG state and CUDA RNG state.
+- **Why:** The technical pre-training audit identified a curriculum likelihood mismatch, ambiguous first-step status, untested ICM gradient isolation, missing arm definitions and incomplete checkpoint/runtime logging.
+- **Validation:** `python -m unittest discover -s tests -v` — 57 tests passed. Short 5,000-step smoke runs passed for R0, R1, R2, R3, R4a and R4b using VALIDATION-only evaluation. No 500k run or TEST-layout evaluation was performed.
+
+## 2027-01-02 — Integrated H0-H4 hybrid prototype
+
+- **What:** Added an R0-compatible recurrent backbone mode, explicit H0-H4 configuration switches, fixed/annealed ICM logging, DIAYN/hierarchy/curriculum integration, independent EWC/replay options and an H0-H4 short smoke runner.
+- **Why:** Build a scientifically controlled integrated hybrid while preserving the existing R0 recurrent PPO implementation and excluding the underperforming R1 memory variant from the main architecture.
+- **Validation:** `python -m unittest discover -s tests -v` — 60 tests passed. Short 5,000-step smokes completed for H0, H1 fixed/annealed, H2, H3 and H4; no 500k training or TEST-layout selection was performed.
+
+## 2027-01-02 — Minimal H4 smoke diagnostic corrections
+
+- **What:** Corrected intrinsic/extrinsic ratio reporting to use absolute reward aggregates and separate numerator/denominator fields. Added an explicitly callable H4 dynamic-layout protocol with old/new layout evaluation and adaptation checkpoint payload. Added R0 policy/value/episode diagnostics and deterministic EWC/replay activation tests.
+- **Why:** Address the confirmed H4 diagnostic gaps without changing the R0 backbone, PPO hyperparameters or experimental outputs.
+- **Validation:** `python -m unittest discover -s tests -v` — 64 tests passed. No training, smoke runs or 500k experiments were executed during this correction phase.

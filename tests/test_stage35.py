@@ -9,6 +9,7 @@ from env import GridWorld, TRAIN_SEEDS, VALIDATION_SEEDS, unannounced_layout_str
 from diagnostic_stage35 import _layout_cadence_stream
 from models import RecurrentActorCritic
 from train import _evaluate, _training_layout_seeds, _training_phase_metrics
+from full_context_ablation_v2 import _new_run
 
 
 class Stage35Tests(unittest.TestCase):
@@ -186,6 +187,23 @@ class Stage35Tests(unittest.TestCase):
             gae_calls.call_args_list[1].kwargs["bootstrap_values"],
             high_rollout["bootstrap_v"],
         )
+
+    def test_hierarchical_truncated_rollout_preserves_bootstrap_list(self):
+        agent, _, stream, _ = _new_run("H2", 22)
+        agent.cfg.n_steps = 64
+        batch, high_rollout, stats = agent.collect(
+            stream.policy_env,
+            stop_at_limit=True,
+        )
+        self.assertEqual(len(batch["obs"]), 64)
+        self.assertLessEqual(
+            len(high_rollout["bootstrap_v"]),
+            len(high_rollout["h"]) + 1,
+        )
+        self.assertTrue(all(
+            value is None or np.isfinite(value)
+            for value in high_rollout["bootstrap_v"]
+        ))
 
     def test_rollout_statistics_include_success_count_entropy_and_raw_advantage_sd(self):
         env = GridWorld(max_steps=4, seed=17)

@@ -1,0 +1,8 @@
+arm,status,steps,validation_success,validation_episodes
+H0,passed,5000,0.15,100
+H1_fixed,passed,5000,0.11,100,isolated
+H1_annealed,passed,5000,0.16,100,isolated
+H2,passed,5000,0.11,100,isolated
+H3,passed,5000,0.11,100,isolated
+H4_none,passed,5000,0.11,100,isolated
+H4_dynamic,passed,140,,0,0,0,False

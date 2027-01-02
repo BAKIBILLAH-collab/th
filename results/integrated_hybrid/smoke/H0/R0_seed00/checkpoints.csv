@@ -1,0 +1,2 @@
+method,seed,steps,final_100_train_success,train_seconds_since_start,validation_seconds_since_start,validation_success,validation_return,validation_episodes
+R0,0,5000,0.18181818181818182,29.22921859996859,15.950052300002426,0.15,0.15,100

@@ -29,6 +29,78 @@ the sparse task reward, preventing the high-level selector from being the only c
 to discover the target.
 
 ## Experiment protocol
+### Integrated H0-H4 hybrid
+
+H0 preserves the exact R0 recurrent PPO implementation. H1-H4 use the
+R0-compatible recurrent backbone and do not use the underperforming R1
+windowed GRU memory inputs.
+
+Short smoke commands:
+```
+python integrated_hybrid.py --out results/integrated_hybrid
+```
+
+Exact H configuration runner commands:
+```
+python recurrent_memory_ablation_v2.py --method R0 --out diagnostics/H0
+python recurrent_memory_ablation_v2.py --method R1 --out diagnostics/H1_fixed
+```
+
+H1 fixed/annealed, H2, H3 and H4 are represented by `H1_fixed`,
+`H1_annealed`, `H2`, `H3`, `H4_none`, `H4_ewc`, `H4_replay`, and
+`H4_both` in `RUN_OVERRIDES` in `full_context_ablation_v2.py`.
+
+Examples:
+```
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H1_fixed',0,'diagnostics/H1_fixed',budget=500000,checkpoint_every=100000)"
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H1_annealed',0,'diagnostics/H1_annealed',budget=500000,checkpoint_every=100000)"
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H2',0,'diagnostics/H2',budget=500000,checkpoint_every=100000)"
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H3',0,'diagnostics/H3',budget=500000,checkpoint_every=100000)"
+python -c "from full_context_ablation_v2 import _train_one; _train_one('H4_both',0,'diagnostics/H4_both',budget=500000,checkpoint_every=100000)"
+```
+
+The H4 dynamic protocol is callable separately and is not part of static smoke:
+```
+python -c "from integrated_hybrid import run_h4_dynamic_protocol; print(run_h4_dynamic_protocol('results/integrated_hybrid'))"
+```
+
+No TEST layouts are used by these development runners.
+
+### R0-R4 windowed recurrent memory experiment
+
+The new recurrent arm is **windowed recurrent PPO with PPO-trained GRU memory**
+and RL2-inspired previous-action, reward and termination inputs. It uses a
+sliding 16-step sequence and does not claim persistent cross-episode hidden
+state. Independent layout episodes reset the recurrent history; within a task,
+evaluation episodes preserve the online RL2-style history until the task boundary.
+
+R0 and R1-R4b use the same benchmark, seeds, 500k budget, PPO settings and
+VALIDATION-only evaluation. EWC and replay remain disabled for R0-R4b. TEST
+layout seeds are reserved and are not used by these commands.
+
+Short smoke runs:
+```
+python recurrent_memory_ablation_v2.py --method R0 --timing-test
+python recurrent_memory_ablation_v2.py --method R1 --timing-test
+python recurrent_memory_ablation_v2.py --method R2 --timing-test
+python recurrent_memory_ablation_v2.py --method R3 --timing-test
+python recurrent_memory_ablation_v2.py --method R4a --timing-test
+python recurrent_memory_ablation_v2.py --method R4b --timing-test
+```
+
+Full resumable runs:
+```
+python recurrent_memory_ablation_v2.py --method R0 --out diagnostics/R0_recurrent_ppo_500k
+python recurrent_memory_ablation_v2.py --method R1 --out diagnostics/R1_windowed_memory_500k
+python recurrent_memory_ablation_v2.py --method R2 --out diagnostics/R2_windowed_memory_fixed_icm_500k
+python recurrent_memory_ablation_v2.py --method R3 --out diagnostics/R3_windowed_memory_annealed_icm_500k
+python recurrent_memory_ablation_v2.py --method R4a --out diagnostics/R4a_hierarchy_skills_500k
+python recurrent_memory_ablation_v2.py --method R4b --out diagnostics/R4b_competence_curriculum_500k
+```
+
+R2 and R3 use isolated ICM feature representations, so ICM inverse-dynamics
+loss does not directly update policy memory. The separate `shared` setting
+preserves the existing shared-representation behavior for an explicit ablation.
 The environment now generates seeded layouts with random obstacles and a reachable random hidden goal.
 The observation has 52 values: normalized position, a local 5x5 obstacle patch, and a local 5x5
 episode-visit patch; it contains no goal or layout-context field. TRAIN seeds are 0-199, VALIDATION

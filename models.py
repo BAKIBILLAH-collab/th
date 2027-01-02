@@ -15,6 +15,55 @@ class StateEncoder(nn.Module):
         return self.net(x)
 
 
+class PPOTrainedMemory(nn.Module):
+    """Encode a fixed window of raw observations with a PPO-trained GRU."""
+    def __init__(self, obs_dim, h_dim=64):
+        super().__init__()
+        self.gru = nn.GRU(obs_dim, h_dim, batch_first=True)
+
+    def forward(self, observations):
+        if observations.ndim == 2:
+            observations = observations.unsqueeze(0)
+        output, _ = self.gru(observations)
+        return output[:, -1]
+
+
+class R0RecurrentBackbone(nn.Module):
+    """Exact R0 16-observation recurrent backbone without RL2 extra inputs."""
+    def __init__(self, obs_dim, h_dim=64, window=16):
+        super().__init__()
+        self.window = window
+        self.gru = nn.GRU(obs_dim, h_dim, batch_first=True)
+
+    def forward(self, observations):
+        if observations.ndim == 2:
+            observations = observations.unsqueeze(0)
+        output, _ = self.gru(observations)
+        return output[:, -1]
+
+
+class RL2Memory(nn.Module):
+    """RL2-style recurrent memory trained end-to-end by the PPO loss.
+
+    Each timestep contains the observation, previous action, previous reward,
+    and previous termination/truncation status.  The GRU therefore receives
+    the task-conditioning signals used for within-task adaptation.
+    """
+    def __init__(self, obs_dim, n_actions, h_dim=64, window=16):
+        super().__init__()
+        self.window = window
+        self.obs_dim = obs_dim
+        self.n_actions = n_actions
+        input_dim = obs_dim + n_actions + 2
+        self.gru = nn.GRU(input_dim, h_dim, batch_first=True)
+
+    def forward(self, sequences):
+        if sequences.ndim == 2:
+            sequences = sequences.unsqueeze(0)
+        output, _ = self.gru(sequences)
+        return output[:, -1]
+
+
 class EnvContextEncoder(nn.Module):
     """Infer environment context from recent observation/action pairs."""
     def __init__(self, obs_dim, n_actions, context_dim=32):
@@ -129,13 +178,19 @@ class ScenarioNet(nn.Module):
 
 class ActorCritic(nn.Module):
     """3A. PPO actor-critic, conditioned on skill z (one-hot)."""
-    def __init__(self, h_dim, n_skills, n_actions, context_dim=32):
+    def __init__(self, h_dim, n_skills, n_actions, context_dim=32,
+                 direct_input=False):
         super().__init__()
-        self.trunk = nn.Sequential(nn.Linear(h_dim + context_dim + n_skills, 128), nn.Tanh(), nn.Linear(128, 128), nn.Tanh())
-        self.pi, self.v = nn.Linear(128, n_actions), nn.Linear(128, 1)
+        if direct_input:
+            self.trunk = nn.Identity()
+            output_dim = h_dim
+        else:
+            self.trunk = nn.Sequential(nn.Linear(h_dim + context_dim + n_skills, 128), nn.Tanh(), nn.Linear(128, 128), nn.Tanh())
+            output_dim = 128
+        self.pi, self.v = nn.Linear(output_dim, n_actions), nn.Linear(output_dim, 1)
 
     def forward(self, h, z_oh):
-        x = self.trunk(torch.cat([h, z_oh], -1))
+        x = h if isinstance(self.trunk, nn.Identity) else self.trunk(torch.cat([h, z_oh], -1))
         return self.pi(x), self.v(x).squeeze(-1)
 
 
@@ -153,17 +208,34 @@ class HighLevel(nn.Module):
 
 class ICM(nn.Module):
     """3B. Intrinsic Curiosity Module: inverse + forward model on h_t."""
-    def __init__(self, h_dim, n_actions):
+    def __init__(self, h_dim, n_actions, representation="isolated"):
         super().__init__()
         self.n_actions = n_actions
+        self.representation = representation
+        self.feature = (
+            nn.Sequential(
+                nn.Linear(h_dim, h_dim),
+                nn.ReLU(),
+                nn.Linear(h_dim, h_dim),
+            )
+            if representation == "isolated" else None
+        )
         self.inverse = nn.Sequential(nn.Linear(2 * h_dim, 64), nn.ReLU(), nn.Linear(64, n_actions))
         self.forward_m = nn.Sequential(nn.Linear(h_dim + n_actions, 64), nn.ReLU(), nn.Linear(64, h_dim))
+
+    def represent(self, h):
+        if self.feature is None:
+            return h
+        return self.feature(h.detach())
 
     def predict_next(self, h, a):
         return self.forward_m(torch.cat([h, F.one_hot(a, self.n_actions).float()], -1))
 
     def intrinsic(self, h, h_next, a):
         """r_int = 0.5 * || phi_hat(s') - phi(s') ||^2  (averaged over feature dim)."""
+        if self.feature is not None:
+            h = self.represent(h)
+            h_next = self.represent(h_next)
         return 0.5 * ((self.predict_next(h, a) - h_next) ** 2).mean(-1)
 
 
