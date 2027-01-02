@@ -1,0 +1,19 @@
+{
+  "commit": "41f168620a77430c9c1335294e38bc7eee6b678d",
+  "budget": 500000,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "checkpoint_every": 100000,
+  "validation_layout_count": 50,
+  "validation_episodes": 100,
+  "test_layouts_used": false,
+  "arms": {
+    "H0": "standalone RecurrentPPO",
+    "H1_annealed": "R0 backbone + isolated annealed ICM",
+    "H2": "R0 + annealed ICM + DIAYN + hierarchy",
+    "H3": "H2 + competence-progress curriculum"
+  }
+}

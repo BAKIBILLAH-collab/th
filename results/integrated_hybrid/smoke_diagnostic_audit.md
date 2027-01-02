@@ -231,6 +231,44 @@ Remaining integrity issues:
 
 No 500k run is recommended until fixes 1-3 are implemented.
 
+## Runtime warning investigation
+
+The NumPy empty-slice warnings observed during H2 seed 0 are diagnostic-only.
+
+**Exact source**
+
+- File: `full_context_ablation_v2.py`
+- Function: `_evaluate`
+- Sequence: `layout_successes = []` is initialized for each validation layout,
+  but no success value is appended when an episode completes.
+- Line: the per-layout result calls
+  `float(np.mean(layout_successes))` for each layout.
+- Result: `layout_successes` remains empty, so NumPy emits
+  `RuntimeWarning: Mean of empty slice` and `invalid value encountered in scalar
+  divide`, producing `NaN` in `validation_per_layout_success`.
+
+**Affected state**
+
+- Aggregate validation success remains computed from the separate
+  `successes` list in `_evaluate`.
+- Training success, training return, ICM/reward, DIAYN, skill selection,
+  competence, PPO losses and validation aggregate success are not calculated
+  from `layout_successes`.
+- Episode length and skill diagnostics use their own guarded buffers.
+- The warning is isolated to the per-layout diagnostic JSON/CSV field.
+
+**H2 seed 0 evidence**
+
+The H2 seed 0 checkpoint shows finite aggregate validation success and finite
+PPO/reward fields, while every entry in `validation_per_layout_success` is
+`NaN`. The existing file is preserved unchanged.
+
+**Required follow-up**
+
+Append one episode success to `layout_successes` at every completed validation
+episode and then recompute per-layout statistics in a future implementation
+phase. Do not reinterpret the existing H2 seed 0 `NaN` per-layout values as
+invalid training or reward results.
 ## Implementation status
 
 The five minimal corrections have now been implemented in source and unit
