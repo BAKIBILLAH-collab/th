@@ -615,9 +615,12 @@ class Agent:
                         self.ac(next_state, self.zoh(self.z))[1]
                     )
                     if c.use_hier:
-                        H["bootstrap_v"][self.cur_opt] = float(
+                        high_bootstrap = float(
                             self.high(next_state)[1]
                         )
+                        while len(H["bootstrap_v"]) <= self.cur_opt:
+                            H["bootstrap_v"].append(None)
+                        H["bootstrap_v"][self.cur_opt] = high_bootstrap
             if c.use_hier and opt_end:
                 H["terminated"][self.cur_opt] = bool(done and not truncated)
                 H["episode_end"][self.cur_opt] = bool(done)
