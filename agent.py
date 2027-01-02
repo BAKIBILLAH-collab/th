@@ -622,6 +622,10 @@ class Agent:
                             H["bootstrap_v"].append(None)
                         H["bootstrap_v"][self.cur_opt] = high_bootstrap
             if c.use_hier and opt_end:
+                while len(H["terminated"]) <= self.cur_opt:
+                    H["terminated"].append(False)
+                while len(H["episode_end"]) <= self.cur_opt:
+                    H["episode_end"].append(False)
                 H["terminated"][self.cur_opt] = bool(done and not truncated)
                 H["episode_end"][self.cur_opt] = bool(done)
             next_position = tuple(no[:2].round(6))
